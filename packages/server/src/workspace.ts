@@ -3,14 +3,30 @@
  * Making a project or a board writes files and commits them; forgetting a project never touches its files.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, posix, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { boardSummary, discoverBoards, slug, StoreError, type BoardRef, type BoardSummary, type ProjectRecord, type WorkspaceStore } from '@copperline/workspace';
+import { boardSummary, DEPTH, discoverBoards, SKIP, slug, StoreError, type BoardRef, type BoardSummary, type ProjectRecord, type WorkspaceStore } from '@copperline/workspace';
 import { GITIGNORE, initProject } from './library.js';
 import { HttpError } from './handlers.js';
 
 const run = promisify(execFile);
+const real = (dir: string): string => { try { return realpathSync(dir); } catch { return dir; } };
+const gitOut = (dir: string, ...a: string[]): Promise<string | undefined> => run('git', a, { cwd: dir }).then((r) => r.stdout.trim(), () => undefined);
+
+/**
+ * A name for a folder: its own, except a linked git worktree, which is named for its repository and branch
+ * ("rover (work/a)"), so two worktrees of one repository are told apart on the dashboard.
+ */
+async function folderName(dir: string): Promise<string> {
+  const out = await gitOut(dir, 'rev-parse', '--absolute-git-dir', '--git-common-dir', '--abbrev-ref', 'HEAD');
+  const [gitDir, common, branch] = out?.split('\n') ?? [];
+  if (!gitDir || !common || real(resolve(dir, common)) === real(gitDir)) return basename(dir);
+  const shared = real(resolve(dir, common));
+  const repo = basename(shared) === '.git' ? basename(dirname(shared)) : basename(shared).replace(/\.git$/, '');
+  const at = branch && branch !== 'HEAD' ? branch : (await gitOut(dir, 'rev-parse', '--short', 'HEAD')) ?? 'detached';
+  return `${repo} (${at})`;
+}
 
 export interface BoardView extends BoardRef { project: string; summary: BoardSummary; opened_ms?: number }
 export interface ProjectView extends Omit<ProjectRecord, 'source' | 'boards_opened'> { dir: string; boards: BoardView[]; missing?: boolean }
@@ -39,14 +55,14 @@ export class Workspace {
     return existsSync(dir) ? discoverBoards(dir) : [];
   }
 
-  /** A board by ids; without a board id, the project's most recently opened board, or its first. */
+  /** A board by ids (or the board's folder in the project); without a board id, the project's most recently opened board, or its first. */
   async locate(project: string, board?: string): Promise<Located> {
     const rec = await this.record(project);
     const dir = this.dirOf(rec);
     const boards = this.boards(rec);
     if (!boards.length) throw new HttpError(404, `${rec.name} has no boards yet: create_board makes one`);
     const recent = [...boards].sort((a, b) => (rec.boards_opened?.[b.id] ?? 0) - (rec.boards_opened?.[a.id] ?? 0))[0]!;
-    const ref = board ? boards.find((b) => b.id === board) : recent;
+    const ref = board ? boards.find((b) => b.id === board) ?? boards.find((b) => b.path === board.replace(/^\.\/|\/+$/g, '')) : recent;
     if (!ref) throw new HttpError(404, `${rec.name} has no board ${board}; its boards: ${boards.map((b) => b.id).join(', ')}`);
     return { rec, dir, ref, boardDir: join(dir, ref.path), key: boardKey(rec.id, ref.id) };
   }
@@ -67,17 +83,45 @@ export class Workspace {
   /** The project a folder is, registering it if it is not one yet (copperline serve <folder>). */
   async ensure(dirIn: string): Promise<ProjectRecord> {
     const dir = resolve(dirIn);
-    const have = (await this.store.list(this.owner)).find((p) => p.source.kind === 'local' && p.source.dir === dir);
-    if (have) return have;
-    return this.add(dir);
+    return (await this.find(dir)) ?? this.add(dir);
   }
 
-  /** Register a folder that exists. Its name: the one given, else the folder's. */
-  async add(dirIn: string, name?: string, description?: string): Promise<ProjectRecord> {
+  /** The project whose files are this folder, however its path is spelled (symlinks, /var and /private/var). */
+  async find(dir: string): Promise<ProjectRecord | undefined> {
+    const projects = (await this.store.list(this.owner)).filter((p) => p.source.kind === 'local');
+    const at = (p: ProjectRecord) => (p.source as { dir: string }).dir;
+    return projects.find((p) => at(p) === dir) ?? projects.find((p) => real(at(p)) === real(dir));
+  }
+
+  /**
+   * A git repository (or a worktree of one) at any path, as a project: the one already registered for that folder,
+   * else a new record. Nothing in the folder is written. Two worktrees of one repository are two projects.
+   */
+  async open(dirIn: string, name?: string, description?: string): Promise<{ rec: ProjectRecord; registered: boolean }> {
+    const dir = this.folder(dirIn);
+    if ((await gitOut(dir, 'rev-parse', '--is-inside-work-tree')) !== 'true') {
+      throw new HttpError(400, `${dir} is not in a git repository: run git init there first, or create_project makes a new one`);
+    }
+    const have = await this.find(dir);
+    if (have) return { rec: have, registered: false };
+    return { rec: await this.add(dir, name, description), registered: true };
+  }
+
+  /** A folder given by its full path, which must exist. */
+  private folder(dirIn: string): string {
     if (!isAbsolute(dirIn)) throw new HttpError(400, `give the folder's full path (${dirIn} is relative)`);
     const dir = resolve(dirIn);
     if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new HttpError(404, `no folder ${dir}`);
-    return this.guard(() => this.store.create({ name: name ?? basename(dir), owner: this.owner, source: { kind: 'local', dir }, ...(description ? { description } : {}) }));
+    return dir;
+  }
+
+  /** Register a folder that exists. Its name: the one given, else the folder's (a worktree's: repository and branch). */
+  async add(dirIn: string, name?: string, description?: string): Promise<ProjectRecord> {
+    const dir = this.folder(dirIn);
+    const twin = await this.find(dir);
+    if (twin) throw new HttpError(409, `that folder is already in the workspace as "${twin.name}" (${twin.id})`);
+    const named = name ?? await folderName(dir);
+    return this.guard(() => this.store.create({ name: named, owner: this.owner, source: { kind: 'local', dir }, ...(description ? { description } : {}) }));
   }
 
   /** A new project: a git repository in the projects folder, a README, and a first empty board in boards/<name>/. */
@@ -100,17 +144,18 @@ export class Workspace {
     return { rec, board };
   }
 
-  /** An empty board (outline only) in boards/<name>/ of a project, committed to its repository. */
-  async createBoard(project: string, name: string, w_mm?: number, h_mm?: number): Promise<Located> {
+  /** An empty board (outline only) in a folder of a project (default boards/<name>/), committed to its repository. */
+  async createBoard(project: string, name: string, w_mm?: number, h_mm?: number, path?: string): Promise<Located> {
     const rec = await this.record(project);
     const dir = this.dirOf(rec);
     const clean = name.trim();
     if (!clean) throw new HttpError(400, 'a board needs a name');
-    const folder = join(dir, 'boards', slug(clean));
-    if (existsSync(folder) && readdirSync(folder).length) throw new HttpError(409, `${rec.name} already has boards/${slug(clean)}`);
+    const rel = path === undefined ? `boards/${slug(clean)}` : boardFolder(path);
+    const folder = join(dir, rel);
+    if (existsSync(folder) && readdirSync(folder).length) throw new HttpError(409, `${rec.name} already has ${rel}`);
     await initProject(folder, { name: clean, w_mm: w_mm ?? 50, h_mm: h_mm ?? 40 });
-    const ref = discoverBoards(dir).find((b) => b.path === `boards/${slug(clean)}`);
-    if (!ref) throw new HttpError(500, `made boards/${slug(clean)} but cannot find its board`);
+    const ref = discoverBoards(dir).find((b) => b.path === rel);
+    if (!ref) throw new HttpError(500, `made ${rel} but cannot find its board`);
     return { rec, dir, ref, boardDir: join(dir, ref.path), key: boardKey(rec.id, ref.id) };
   }
 
@@ -121,4 +166,15 @@ export class Workspace {
       throw e;
     }
   }
+}
+
+/** A folder for a new board, relative to its project: inside it, and where boards are looked for. */
+function boardFolder(path: string): string {
+  const rel = posix.normalize(path.trim().replace(/\\/g, '/')).replace(/^\.\/|\/+$/g, '');
+  const parts = rel.split('/');
+  if (!rel || rel === '.' || posix.isAbsolute(rel) || parts.includes('..')) throw new HttpError(400, `path ${path} must be a folder inside the project, such as boards/sensor`);
+  const skipped = parts.find((p) => SKIP.test(p));
+  if (skipped) throw new HttpError(400, `boards are not looked for in ${skipped}/ (hidden, library or output folders): choose another path`);
+  if (parts.length > DEPTH) throw new HttpError(400, `boards are looked for at most ${DEPTH} folders down`);
+  return rel;
 }

@@ -131,3 +131,13 @@ Left for the hosted step: the Postgres driver (run the contract suite against a 
 auth turning a JWT into the owner, listening beyond 127.0.0.1 behind TLS on Railway, `git` sources cloned to
 a Railway volume, thumbnails in Supabase Storage if drawing on request proves slow, and a Docker image with
 KiCad and the Python workers.
+
+## Repositories at any path (2026-12-17, lineage decision 7)
+
+A machine repository keeps a board in a node folder, and each agent works in its own git worktree of it, so a
+worktree must open directly as a project. Agents may now `open_project` a git repository by its full path (needs
+`apply`; it is registered once, matched by real path); `create_board` takes a `path`; boards are found up to eight
+folders down. A linked worktree is named `<repo> (<branch>)`. Worktrees stay apart: the evidence cache's exclude
+line goes where git says (`--git-path info/exclude`, since a worktree's `.git` is a file), the watcher also watches
+the shared git directory where a worktree's branch moves, and it ignores hidden folders, where nested worktrees live.
+Forgetting a project stays the person's.

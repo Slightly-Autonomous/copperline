@@ -264,7 +264,9 @@ export const projects = defineFeature({
   guidance: 'The studio holds projects; a project is one git repository with one or more boards (KiCad projects in folders). Every '
     + 'other call works on one board: by default the one you chose with use_board, else the one the person has open. Start with '
     + 'list_projects; use_board before working on another board. For a new product, create_project makes the repository and its '
-    + 'first board (and makes it yours); create_board adds a board to a project. Files are never deleted from here.',
+    + 'first board (and makes it yours); create_board adds a board to a project. To work in a repository that already exists '
+    + '(a machine repo, or your own git worktree of one), open_project it by its full path: each worktree is a project of its own, '
+    + 'and your changes are commits on its checked-out branch. Files are never deleted from here.',
   decls: [
     { name: 'list_projects', doc: 'Every project with its boards: parts, size, layers, last change, check verdicts (unknown until checked), and which board you and the person are on.',
       input: {}, example: {}, permission: 'read', kind: 'read', who: 'both', scope: 'workspace' },
@@ -275,8 +277,16 @@ export const projects = defineFeature({
       input: { name: z.string().min(1).max(80), description: z.string().max(500).optional(), board: z.string().min(1).max(60).optional().describe('the first board\'s name; default the project\'s'),
         w_mm: z.number().positive().optional(), h_mm: z.number().positive().optional() },
       example: { name: 'Example meter', description: 'A USB power meter', board: 'main' }, permission: 'apply', kind: 'design', who: 'both', scope: 'workspace' },
-    { name: 'create_board', doc: 'Add an empty board (outline only) to a project, in boards/<name>/, committed. It becomes your board.',
-      input: { project: projectId, name: z.string().min(1).max(60), w_mm: z.number().positive().optional(), h_mm: z.number().positive().optional() },
+    { name: 'open_project', doc: 'Open a git repository (or a worktree of one) at any path on this computer as a project, registering it if it is new; '
+      + 'its boards are found in any folder. It becomes your board: the one named, else its most recent. Nothing in the folder is written.',
+      input: { dir: z.string().min(1).describe('the folder\'s full path, e.g. /Users/me/rover'),
+        board: z.string().min(1).optional().describe('a board id, or the board\'s folder in the project, e.g. "drive/motor/pcb"'),
+        name: z.string().min(1).max(80).optional().describe('when registering; default the folder\'s name, or "<repo> (<branch>)" for a worktree'),
+        description: z.string().max(500).optional() },
+      example: { dir: '/nonexistent/rover', board: 'drive/motor/pcb' }, permission: 'apply', kind: 'design', who: 'both', scope: 'workspace' },
+    { name: 'create_board', doc: 'Add an empty board (outline only) to a project, in boards/<name>/ or the folder path names, committed. It becomes your board.',
+      input: { project: projectId, name: z.string().min(1).max(60), w_mm: z.number().positive().optional(), h_mm: z.number().positive().optional(),
+        path: z.string().min(1).max(200).optional().describe('its folder in the project, e.g. "drive/motor/pcb"; default boards/<name>') },
       example: { project: 'example', name: 'display' }, permission: 'apply', kind: 'design', who: 'both', scope: 'workspace' },
     { name: 'add_project', doc: 'Add a folder on this computer as a project; its boards are found in it. A folder that is not a git repository yet becomes one when a board is made in it.',
       input: { dir: z.string().min(1), name: z.string().min(1).max(80).optional(), description: z.string().max(500).optional() }, example: { dir: '/nonexistent/example' },

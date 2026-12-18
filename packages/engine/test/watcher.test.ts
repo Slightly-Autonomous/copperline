@@ -1,8 +1,10 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { moveFootprint } from '@copperline/kicad-format';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Project } from '../src/project.js';
+import { watchDesignFiles } from '../src/watcher.js';
 import type { Change } from '../src/types.js';
 import { git, PCB, tempProject } from './helpers.js';
 
@@ -63,3 +65,38 @@ describe('outside changes', () => {
     expect(outside).toBe(0);
   });
 });
+
+describe('watching a repository with worktrees', () => {
+  const fired = (dir: string) => {
+    let n = 0;
+    const stop = watchDesignFiles(dir, () => { n++; }, 50);
+    return { count: () => n, stop };
+  };
+
+  it('notices a commit made in a linked worktree (its branch moves in the shared repository)', async () => {
+    const wt = join(mkdtempSync(join(tmpdir(), 'cl-wt-')), 'wt');
+    git(dir, 'worktree', 'add', '-q', wt, '-b', 'work/a');
+    await sleep(300);
+    const w = fired(wt);
+    await sleep(300);
+    git(wt, 'commit', '-q', '--allow-empty', '-m', 'made in a terminal');
+    await sleep(1500);
+    w.stop();
+    expect(w.count()).toBeGreaterThan(0);
+  });
+
+  it('ignores design files in a worktree nested inside it', async () => {
+    const wt = join(dir, '.claude', 'worktrees', 'b');
+    git(dir, 'worktree', 'add', '-q', wt, '-b', 'work/b');
+    await sleep(500);
+    const w = fired(dir);
+    await sleep(300);
+    mkdirSync(join(wt, 'x'), { recursive: true });
+    writeFileSync(join(wt, 'x', 'new.kicad_pcb'), '(kicad_pcb)\n');
+    writeFileSync(join(wt, PCB), readFileSync(join(wt, PCB), 'utf8') + '\n');
+    await sleep(1000);
+    w.stop();
+    expect(w.count()).toBe(0);
+  });
+});
+

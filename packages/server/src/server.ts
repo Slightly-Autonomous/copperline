@@ -232,8 +232,19 @@ export async function startServer(opts: ServerOptions): Promise<Running> {
         return { ...(await use(r.board)), project: { id: r.rec.id, name: r.rec.name, dir: workspace.dirOf(r.rec) } };
       }
       case 'create_board': {
-        const loc = await workspace.createBoard(String(args.project), String(args.name), typeof args.w_mm === 'number' ? args.w_mm : undefined, typeof args.h_mm === 'number' ? args.h_mm : undefined);
+        const loc = await workspace.createBoard(String(args.project), String(args.name), typeof args.w_mm === 'number' ? args.w_mm : undefined,
+          typeof args.h_mm === 'number' ? args.h_mm : undefined, typeof args.path === 'string' ? args.path : undefined);
         return use(loc);
+      }
+      case 'open_project': {
+        const { rec, registered } = await workspace.open(String(args.dir), typeof args.name === 'string' ? args.name : undefined,
+          typeof args.description === 'string' ? args.description : undefined);
+        if (registered) workspaceChanged();
+        const boards = workspace.boards(rec).map((b) => ({ id: b.id, name: b.name, path: b.path }));
+        const project = { id: rec.id, name: rec.name, dir: workspace.dirOf(rec) };
+        const board = typeof args.board === 'string' ? args.board : undefined;
+        if (!board && !boards.length) return { registered, project, boards, board: null, next: 'it has no boards yet: create_board makes one' };
+        return { ...(await use(await workspace.locate(rec.id, board))), registered, project, boards };
       }
       case 'add_project': {
         const rec = await workspace.add(String(args.dir), typeof args.name === 'string' ? args.name : undefined, typeof args.description === 'string' ? args.description : undefined);

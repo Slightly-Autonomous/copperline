@@ -25,8 +25,9 @@ export interface BoardRef {
 }
 
 /** Never searched: git's and tools' own folders, footprint libraries, generated output. */
-const SKIP = /^(\.|node_modules$|copperline$|libs?$|libraries$|out$|dist$|build$|fab$|production$|backups?$|.*-backups$|.*\.pretty$|.*\.3dshapes$)/;
-const DEPTH = 5;
+export const SKIP = /^(\.|node_modules$|copperline$|libs?$|libraries$|out$|dist$|build$|fab$|production$|backups?$|.*-backups$|.*\.pretty$|.*\.3dshapes$)/;
+/** How far down boards are looked for: deep enough for a node folder in a machine repository. */
+export const DEPTH = 8;
 
 export function discoverBoards(projectDir: string): BoardRef[] {
   const found: { path: string; pcbFile: string }[] = [];

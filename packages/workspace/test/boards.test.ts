@@ -26,6 +26,11 @@ describe("a project's boards", () => {
     expect(boards[1]!.exclude).toEqual([]);
   });
 
+  it('are found deep in a machine repository, as far down as a node folder keeps them', () => {
+    const dir = project({ 'rover/nodes/drive/motor-controller/hw/rev-b/pcb': 'mc' });
+    expect(discoverBoards(dir).map((b) => b.path)).toEqual(['rover/nodes/drive/motor-controller/hw/rev-b/pcb']);
+  });
+
   it('get distinct ids when folders share a name; a folder with two board files is not a board', () => {
     const dir = project({ 'a/board': 'one', 'b/board': 'two', 'c': 'x' });
     writeFileSync(join(dir, 'c', 'y.kicad_pcb'), blankBoard('y', 10, 10));

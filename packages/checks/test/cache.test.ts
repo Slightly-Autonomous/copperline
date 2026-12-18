@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,5 +59,25 @@ describe('EvidenceStore', () => {
     const dir = tempCopy();
     await new EvidenceStore(dir).save(ev({ inputs_hash: 'h9' }));
     expect(new EvidenceStore(dir).latest('power')?.inputs_hash).toBe('h9');
+  });
+
+  // In a git worktree .git is a file, and the exclude list is the repository's own (shared by its worktrees).
+  const git = (dir: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...a], { cwd: dir, encoding: 'utf8' });
+  const repo = () => { const dir = tempCopy(); git(dir, 'init', '-q', '-b', 'main'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'i'); return dir; };
+
+  it('keeps its cache out of git in a linked worktree', async () => {
+    const wt = join(mkdtempSync(join(tmpdir(), 'cl-wt-')), 'wt');
+    git(repo(), 'worktree', 'add', '-q', wt, '-b', 'work/a');
+    const store = new EvidenceStore(wt);
+    await store.save(ev({ inputs_hash: 'h1' }));
+    expect(store.latest('power')?.inputs_hash).toBe('h1');
+    expect(git(wt, 'status', '--porcelain')).toBe('');
+  });
+
+  it('keeps its cache out of git for a board in a subfolder of the repository', async () => {
+    const dir = repo();
+    mkdirSync(join(dir, 'boards', 'b'), { recursive: true });
+    await new EvidenceStore(join(dir, 'boards', 'b')).save(ev({ inputs_hash: 'h1' }));
+    expect(git(dir, 'status', '--porcelain')).toBe('');
   });
 });

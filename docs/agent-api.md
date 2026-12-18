@@ -39,7 +39,7 @@ Every tool below is an MCP tool, an HTTP call (`GET /api/read/<name>` or `POST /
 
 ## projects
 
-The studio holds projects; a project is one git repository with one or more boards (KiCad projects in folders). Every other call works on one board: by default the one you chose with use_board, else the one the person has open. Start with list_projects; use_board before working on another board. For a new product, create_project makes the repository and its first board (and makes it yours); create_board adds a board to a project. Files are never deleted from here.
+The studio holds projects; a project is one git repository with one or more boards (KiCad projects in folders). Every other call works on one board: by default the one you chose with use_board, else the one the person has open. Start with list_projects; use_board before working on another board. For a new product, create_project makes the repository and its first board (and makes it yours); create_board adds a board to a project. To work in a repository that already exists (a machine repo, or your own git worktree of one), open_project it by its full path: each worktree is a project of its own, and your changes are commits on its checked-out branch. Files are never deleted from here.
 
 - `list_projects` (read, needs `read`): Every project with its boards: parts, size, layers, last change, check verdicts (unknown until checked), and which board you and the person are on.
   - arguments: none; example `{}`
@@ -47,8 +47,10 @@ The studio holds projects; a project is one git repository with one or more boar
   - arguments: project, board?; example `{"project":"example","board":"main"}`
 - `create_project` (design, needs `apply`): A new project: a git repository in the studio's projects folder with a README and a first, empty board (outline only). It becomes your board.
   - arguments: name, description?, board?, w_mm?, h_mm?; example `{"name":"Example meter","description":"A USB power meter","board":"main"}`
-- `create_board` (design, needs `apply`): Add an empty board (outline only) to a project, in boards/<name>/, committed. It becomes your board.
-  - arguments: project, name, w_mm?, h_mm?; example `{"project":"example","name":"display"}`
+- `open_project` (design, needs `apply`): Open a git repository (or a worktree of one) at any path on this computer as a project, registering it if it is new; its boards are found in any folder. It becomes your board: the one named, else its most recent. Nothing in the folder is written.
+  - arguments: dir, board?, name?, description?; example `{"dir":"/nonexistent/rover","board":"drive/motor/pcb"}`
+- `create_board` (design, needs `apply`): Add an empty board (outline only) to a project, in boards/<name>/ or the folder path names, committed. It becomes your board.
+  - arguments: project, name, w_mm?, h_mm?, path?; example `{"project":"example","name":"display"}`
 
 ## board
 

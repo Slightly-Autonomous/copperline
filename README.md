@@ -244,7 +244,11 @@ project's other boards. Add `?at=<address>` to open it at a place, for example `
 - The directory (names, descriptions, where each project lives, what you opened) is in
   `~/.copperline/workspace.json`. Forgetting a project never touches its files.
 - Agents use `list_projects`, then `use_board` to pick the board their calls go to; `create_project` and
-  `create_board` make new ones. Only you add or forget projects.
+  `create_board` make new ones (`create_board` takes a `path` for a folder of your choosing). `open_project`
+  opens an existing git repository by its full path, registering it once.
+- A git worktree is a project of its own, named `<repo> (<branch>)`: agents on separate worktrees of one
+  repository work on parallel branches without their history, caches or outside-edit checks meeting.
+  Only you forget projects.
 
 The directory sits behind an interface (`WorkspaceStore` in `packages/workspace`) with a contract test suite,
 so a Supabase Postgres driver can replace the file (`docs/design/projects/schema.sql` has the tables and

@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Evidence, EvidenceView } from './types.js';
 
 /** sha256 over each input's relative path and contents (a missing file hashes as missing). */
@@ -24,17 +25,31 @@ export async function hashInputs(dir: string, files: string[]): Promise<string> 
 
 export const CACHE_DIR = '.copperline-cache';
 
+/**
+ * Keep a path out of git without touching the repository's files: a line in its info/exclude. Asks git where that
+ * is, since in a linked worktree .git is a file and the list is the repository's own, shared by its worktrees.
+ * `rel` is relative to dir; `anywhere` leaves it unanchored (it then matches that name in any folder).
+ */
+export function excludeFromGit(dir: string, rel: string, anywhere = false): void {
+  let prefix: string, file: string;
+  try {
+    const out = execFileSync('git', ['rev-parse', '--show-prefix', '--git-path', 'info/exclude'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n');
+    prefix = out[0] ?? '';
+    file = resolve(dir, out[1] ?? '');
+  } catch { return; } // not in a git repository
+  const line = anywhere ? rel : `/${prefix}${rel}`;
+  const cur = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  if (cur.split('\n').includes(line)) return;
+  mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(file, `${cur && !cur.endsWith('\n') ? '\n' : ''}${line}\n`);
+}
+
 /** Evidence kept per project under .copperline-cache/evidence/<check>/<hash>.json (never committed). */
 export class EvidenceStore {
   private readonly root: string;
   constructor(private readonly dir: string) {
     this.root = join(dir, CACHE_DIR, 'evidence');
-    const exclude = join(dir, '.git', 'info', 'exclude');
-    if (existsSync(join(dir, '.git'))) {
-      mkdirSync(join(dir, '.git', 'info'), { recursive: true });
-      const cur = existsSync(exclude) ? readFileSync(exclude, 'utf8') : '';
-      if (!cur.split('\n').includes(`${CACHE_DIR}/`)) appendFileSync(exclude, `${cur && !cur.endsWith('\n') ? '\n' : ''}${CACHE_DIR}/\n`);
-    }
+    excludeFromGit(dir, `${CACHE_DIR}/`, true);
   }
 
   private all(check: string): Evidence[] {
