@@ -37,6 +37,7 @@ TURN_COST = 0.6
 VIA_COST = 30.0  # in grid steps: prefer staying on a layer
 WINDOWS_MM = (3.0, 10.0)
 MAX_EXPANSIONS = 150_000
+EPS_MM = 1e-6  # a track edge exactly at the clearance is legal (KiCad flags only less), whatever the float noise
 
 
 PAD_HOLE = "\0pad"  # a part's hole: no via's net matches it
@@ -131,20 +132,20 @@ class Grid:
     def claim_box(self, L, net, b, r):
         nid = self._nid(net)
         for i, j, x, y in self._cells(b[0] - r, b[1] - r, b[2] + r, b[3] + r):
-            if box_dist(b, x, y) <= r:
+            if box_dist(b, x, y) < r - EPS_MM:
                 self._set(L, j * self.nx + i, nid)
 
     def claim_seg(self, L, net, seg, r):
         nid = self._nid(net)
         ax, ay, bx, by = seg
         for i, j, x, y in self._cells(min(ax, bx) - r, min(ay, by) - r, max(ax, bx) + r, max(ay, by) + r):
-            if seg_point_dist(ax, ay, bx, by, x, y) <= r:
+            if seg_point_dist(ax, ay, bx, by, x, y) < r - EPS_MM:
                 self._set(L, j * self.nx + i, nid)
 
     def claim_disc(self, L, net, cx, cy, r):
         nid = self._nid(net)
         for i, j, x, y in self._cells(cx - r, cy - r, cx + r, cy + r):
-            if math.hypot(x - cx, y - cy) <= r:
+            if math.hypot(x - cx, y - cy) < r - EPS_MM:
                 self._set(L, j * self.nx + i, nid)
 
     def _edges(self, board):

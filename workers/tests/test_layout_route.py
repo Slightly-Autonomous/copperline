@@ -226,6 +226,14 @@ class Route(unittest.TestCase):
         self.assertEqual((res["score"]["routed"], res["score"]["failed"]), (1, 0), res["summary"])
         self.assertEqual(violations(apply(b, res["ops"]), Route.CLASSES), set())
 
+    def test_a_track_exactly_at_clearance_is_legal(self):
+        # 0.65 mm between two pads is exactly a 0.25 mm track plus 0.2 mm each side: KiCad allows equal, so must the
+        # router (fine-pitch pins are often exactly this tight).
+        b = Route.gap_board("C", "D", 0.65)
+        _, res = run("route.py", {"board": b, "settings": Route.CLASSES, "scope": {"nets": ["A"]}})
+        self.assertEqual(res["score"]["routed"], 1, res["summary"])
+        self.assertEqual(violations(apply(b, res["ops"]), Route.CLASSES), set())
+
     def test_next_to_a_power_net_the_power_clearance_holds(self):
         # The same 0.8 mm gap with a Power pad on one side: 0.325 + 0.525 = 0.85 mm needed, so no way through.
         _, res = run("route.py", {"board": Route.gap_board("C", "PWR_Y", 0.8), "settings": Route.CLASSES, "scope": {"nets": ["A"]}})
