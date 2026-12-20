@@ -70,6 +70,12 @@ Read before you edit: board_summary for the overview, get or search for any addr
   - arguments: x1_mm, y1_mm, x2_mm, y2_mm, width_mm, layer, net, summary; example `{"x1_mm":110,"y1_mm":100,"x2_mm":112,"y2_mm":100,"width_mm":0.25,"layer":"F.Cu","net":"/V3V3","summary":"Add a stub"}`
 - `delete_track` (design, needs `propose`): Delete one track segment by uuid. Applies in Watch mode; a proposal after take-over, on a locked part, or without apply.
   - arguments: uuid, summary; example `{"uuid":"00000000-0000-0000-0000-000000000000","summary":"Delete a stub"}`
+- `delete_via` (design, needs `propose`): Delete one via by uuid (get_part lists the vias on a part's pads; get net:<name> a net's). Applies in Watch mode; a proposal after take-over, on a locked part, or without apply.
+  - arguments: uuid, summary; example `{"uuid":"00000000-0000-0000-0000-000000000000","summary":"Remove a via in a pad"}`
+- `add_zone` (design, needs `propose`): Add a copper pour (zone) on a net, e.g. a GND pour on B.Cu. KiCad, run as a separate program, fills it when the change applies; the router then leaves that net to the pour. outline defaults to the board outline's box (KiCad keeps the edge clearance); clearance_mm defaults to the larger of 0.3 mm and the Default class clearance (KiCad also keeps each net's own class clearance); connect is thermal (spokes, the default) or solid. A proposal the person accepts, unless your session has autopilot.
+  - arguments: net, layers, outline?, clearance_mm?, min_width_mm?, thermal_gap_mm?, thermal_bridge_mm?, connect?, priority?, summary; example `{"net":"GND","layers":["B.Cu"],"summary":"GND pour on the bottom"}`
+- `fill_zones` (design, needs `propose`): Refill every pour with KiCad (after routing changed what they flow around). Changes no other copper. Applies in Watch mode; a proposal after take-over or without apply.
+  - arguments: summary?; example `{"summary":"Refill pours"}`
 - `set_lock` (design, needs `propose`): Lock or unlock a part. A locked part can be proposed about but never changed directly. Always a proposal the person accepts or rejects, unless your session has autopilot.
   - arguments: ref, locked, summary?; example `{"ref":"U6","locked":true}`
 - events: `change`, `outside_change`

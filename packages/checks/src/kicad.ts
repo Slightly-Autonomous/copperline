@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 import { filesMatching } from './files.js';
 import type { CheckAdapter, CheckResult, EvidenceItem } from './types.js';
@@ -26,6 +26,27 @@ async function kicadJson(args: string[]): Promise<Record<string, unknown>> {
   try {
     await run(kicadCli(), [...args.slice(0, 2), '--format', 'json', '--severity-all', '-o', out, ...args.slice(2)], { maxBuffer: 64 * 1024 * 1024 });
     return JSON.parse(readFileSync(out, 'utf8')) as Record<string, unknown>;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Board text with every pour filled by KiCad: kicad-cli (a separate program; KiCad is GPL and never linked) refills the
+ * zones of a scratch copy, with the project's rules beside it, and saves it. The project's own files are not touched.
+ */
+export async function fillZones(dir: string, pcbFile: string, text: string): Promise<string> {
+  const tmp = mkdtempSync(join(tmpdir(), 'cl-fill-'));
+  try {
+    const stem = basename(pcbFile, '.kicad_pcb');
+    for (const ext of ['.kicad_pro', '.kicad_dru']) if (existsSync(join(dir, stem + ext))) copyFileSync(join(dir, stem + ext), join(tmp, stem + ext));
+    const pcb = join(tmp, pcbFile);
+    writeFileSync(pcb, text);
+    await run(kicadCli(), ['pcb', 'drc', '--refill-zones', '--save-board', '--format', 'json', '-o', join(tmp, 'report.json'), pcb], { maxBuffer: 64 * 1024 * 1024 });
+    return readFileSync(pcb, 'utf8');
+  } catch (e) {
+    const err = e as { stderr?: string; message: string };
+    throw new Error(`KiCad could not fill the pours: ${(err.stderr ?? err.message).trim().split('\n').pop()}`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

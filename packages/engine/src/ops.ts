@@ -1,4 +1,4 @@
-import { addBulk, addParts, setFootprintSide, setOutline, addTrack, addVia, deleteTrack, deleteVia, moveFootprint, moveRefText, setFootprintLocked, setMarks } from '@copperline/kicad-format';
+import { addBulk, addParts, addZone, setFootprintSide, setOutline, addTrack, addVia, deleteTrack, deleteVia, moveFootprint, moveRefText, setFootprintLocked, setMarks } from '@copperline/kicad-format';
 import type { Op } from './types.js';
 
 /** Apply ops in order to board text. Throws EditError when an op no longer fits the board. */
@@ -34,6 +34,8 @@ function applyOne(text: string, op: Op): string {
       case 'set_marks': return setMarks(t, op.tag, op.layer, op.rects);
       case 'add_part': return addParts(t, [{ part: { ref: op.ref, footprint: op.footprint, value: op.value, mod: op.mod, pins: op.pins }, x_mm: op.x_mm, y_mm: op.y_mm, rot_deg: op.rot_deg }]);
       case 'set_outline': return setOutline(t, op.x0_mm, op.y0_mm, op.x1_mm, op.y1_mm);
+      case 'add_zone': { const { kind: _k, ...z } = op; return addZone(t, z).text; }
+      case 'fill_zones': return t; // the project fills pours when it applies the change (Project.zoneFiller)
     }
   }, text);
 }
@@ -50,5 +52,7 @@ export function describeOp(op: Op): string {
     case 'set_marks': return `Draw ${op.rects.length} ${op.tag} mark(s) on ${op.layer}`;
     case 'add_part': return `Add ${op.ref} (${op.value || op.footprint}) at (${op.x_mm.toFixed(2)}, ${op.y_mm.toFixed(2)}) mm`;
     case 'set_outline': return `Set the outline to ${(op.x1_mm - op.x0_mm).toFixed(1)} × ${(op.y1_mm - op.y0_mm).toFixed(1)} mm`;
+    case 'add_zone': return `Add a ${op.net} pour on ${op.layers.join(' and ')}`;
+    case 'fill_zones': return 'Refill the pours';
   }
 }

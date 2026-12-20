@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readBoard } from '../src/board.js';
-import { addVia, deleteVia, moveRefText, setMarks } from '../src/edit.js';
+import { addVia, addZone, deleteVia, moveRefText, setMarks } from '../src/edit.js';
 import { fixturePcb } from './fixture.js';
 
 const original = fixturePcb();
@@ -19,6 +19,30 @@ describe('layout edits', () => {
     expect(v).toMatchObject({ x_mm: 120, y_mm: 120, size_mm: 0.6, drill_mm: 0.3, layers: ['F.Cu', 'B.Cu'], net: '/VSYS' });
     expect(deleteVia(text, uuid)).toBe(original);
     expect(() => addVia(original, { x_mm: 1, y_mm: 1, size_mm: 0.6, drill_mm: 0.3, net: 'NOPE' })).toThrow(/unknown net/);
+  });
+
+  it('adds a copper pour as KiCad writes one, unfilled, touching nothing else in the file', () => {
+    const outline: [number, number][] = [[110, 110], [130, 110], [130, 125], [110, 125]];
+    const { text, uuid } = addZone(original, { net: '/VSYS', layers: ['F.Cu', 'B.Cu'], outline, clearance_mm: 0.3, min_width_mm: 0.25,
+      thermal_gap_mm: 0.5, thermal_bridge_mm: 0.5, connect: 'thermal', priority: 2 });
+    const z = readBoard(text).zones.find((x) => x.uuid === uuid)!;
+    expect(z).toMatchObject({ net: '/VSYS', layers: ['F.Cu', 'B.Cu'], outline });
+    expect(z.keepout).toBeUndefined();
+    expect(readBoard(text).zones).toHaveLength(board.zones.length + 1);
+    const block = text.slice(text.indexOf(`(uuid "${uuid}")`) - 200, text.indexOf(`(uuid "${uuid}")`) + 600);
+    expect(block).toContain('(priority 2)');
+    expect(block).toContain('(clearance 0.3)');
+    expect(block).not.toContain('(connect_pads yes');
+    expect(block).not.toContain('filled_polygon');
+    // Only lines added.
+    const kept = original.split('\n');
+    expect(text.split('\n').filter((l) => !kept.includes(l)).length).toBeGreaterThan(0);
+    expect(kept.every((l) => text.includes(l))).toBe(true);
+    const solid = addZone(original, { net: '/VSYS', layers: ['F.Cu'], outline, clearance_mm: 0.3, min_width_mm: 0.25, thermal_gap_mm: 0.5, thermal_bridge_mm: 0.5, connect: 'solid' });
+    expect(solid.text).toContain('(connect_pads yes');
+    expect(() => addZone(original, { net: 'NOPE', layers: ['F.Cu'], outline, clearance_mm: 0.3, min_width_mm: 0.25, thermal_gap_mm: 0.5, thermal_bridge_mm: 0.5, connect: 'thermal' })).toThrow(/unknown net/);
+    expect(() => addZone(original, { net: '/VSYS', layers: ['F.SilkS'], outline, clearance_mm: 0.3, min_width_mm: 0.25, thermal_gap_mm: 0.5, thermal_bridge_mm: 0.5, connect: 'thermal' })).toThrow(/copper layer/);
+    expect(() => addZone(original, { net: '/VSYS', layers: ['F.Cu'], outline: outline.slice(0, 2), clearance_mm: 0.3, min_width_mm: 0.25, thermal_gap_mm: 0.5, thermal_bridge_mm: 0.5, connect: 'thermal' })).toThrow(/three points/);
   });
 
   it('moves a reference to a board position and onto the fab layer', () => {

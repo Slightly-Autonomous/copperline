@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EvidenceStore } from '../src/cache.js';
-import { drc, erc } from '../src/kicad.js';
+import { join } from 'node:path';
+import { drc, erc, fillZones } from '../src/kicad.js';
 import { runChecks } from '../src/runner.js';
 import { tempCopy } from './helpers.js';
 
@@ -26,6 +27,26 @@ describe('KiCad checks', () => {
     writeFileSync(pcb, text);
     const [v] = await runChecks(dir, [drc], new EvidenceStore(dir));
     expect(v!.items.filter((i) => /zone/i.test(i.message) && i.severity === 'error')).toEqual([]);
+  });
+
+  it('fills a new pour with KiCad as a separate program and keeps the rest of the board', async () => {
+    const dir = tempCopy();
+    const { readFileSync, readdirSync } = await import('node:fs');
+    const { addZone, readBoard } = await import('@copperline/kicad-format');
+    const pcbFile = readdirSync(dir).find((f) => f.endsWith('.kicad_pcb'))!;
+    const before = readFileSync(join(dir, pcbFile), 'utf8');
+    const { text, uuid } = addZone(before, { net: '/VSYS', layers: ['F.Cu'], outline: [[150, 140], [160, 140], [160, 150], [150, 150]],
+      clearance_mm: 0.3, min_width_mm: 0.25, thermal_gap_mm: 0.5, thermal_bridge_mm: 0.5, connect: 'thermal', priority: 5 });
+    expect(text.slice(text.indexOf(uuid)).split('\n\t(zone')[0]).not.toContain('filled_polygon');
+    const filled = await fillZones(dir, pcbFile, text);
+    const block = filled.slice(filled.indexOf(uuid)).split('\n\t(zone')[0]!;
+    expect(block).toContain('filled_polygon');
+    const [b0, b1] = [readBoard(text), readBoard(filled)];
+    expect(b1.footprints.length).toBe(b0.footprints.length);
+    expect(b1.tracks.length).toBe(b0.tracks.length);
+    expect(b1.zones.find((z) => z.uuid === uuid)).toMatchObject({ net: '/VSYS' });
+    // The project's own file is not touched: the caller decides what to write.
+    expect(readFileSync(join(dir, pcbFile), 'utf8')).toBe(before);
   });
 
   it('fails DRC when a waiver is missing', async () => {

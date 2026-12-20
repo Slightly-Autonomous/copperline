@@ -15,7 +15,12 @@ export type Op =
   /** Put a library part on the board: mod is its .kicad_mod text, pins maps pad numbers to nets. */
   | { kind: 'add_part'; ref: string; footprint: string; value: string; mod: string; pins: Record<string, string>; x_mm: number; y_mm: number; rot_deg: number }
   /** Replace the board outline with one rectangle. */
-  | { kind: 'set_outline'; x0_mm: number; y0_mm: number; x1_mm: number; y1_mm: number };
+  | { kind: 'set_outline'; x0_mm: number; y0_mm: number; x1_mm: number; y1_mm: number }
+  /** A copper pour; KiCad fills it (and every other pour) when the change applies. */
+  | { kind: 'add_zone'; net: string; layers: string[]; outline: [number, number][]; clearance_mm: number; min_width_mm: number;
+      thermal_gap_mm: number; thermal_bridge_mm: number; connect: 'thermal' | 'solid'; priority?: number }
+  /** Refill every pour with KiCad (after routing changed what they flow around). Changes no other copper. */
+  | { kind: 'fill_zones' };
 export type Mode = 'watch' | 'takeover';
 export type ChangeState = 'proposed' | 'applied' | 'rejected' | 'out_of_date';
 export interface Change {

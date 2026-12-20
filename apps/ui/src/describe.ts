@@ -26,6 +26,8 @@ export function describeOp(op: Op, board: Board | null): string {
     case 'set_marks': return `Draw ${op.rects.length} ${op.tag} mark${op.rects.length === 1 ? '' : 's'}`;
     case 'add_part': return `Add ${op.ref}${op.value ? ` (${op.value})` : ''}, ${op.footprint.split(':').pop()}`;
     case 'set_outline': return `Make the outline ${n(op.x1_mm - op.x0_mm, 1)} × ${n(op.y1_mm - op.y0_mm, 1)} mm`;
+    case 'add_zone': return `Pour ${op.net.replace(/^\//, '')} on ${op.layers.map((l) => (l === 'F.Cu' ? 'top' : l === 'B.Cu' ? 'bottom' : l)).join(' and ')}`;
+    case 'fill_zones': return 'Refill the pours';
   }
 }
 

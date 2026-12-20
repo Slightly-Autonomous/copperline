@@ -2,11 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
 import { decl, FEATURES, parseAddress, PERMISSIONS, type Button, type Permission } from '@copperline/agent-api';
 import { currentEvidence, exportFab, refreshStock, runChecks, type CheckAdapter, type EvidenceStore, type EvidenceView } from '@copperline/checks';
+import type { Board } from '@copperline/kicad-format';
 import { migrateAnchor, type Activity, type ActionInput, type Anchor, type Author, type Op, type Project, type ScreenContext, type Thread } from '@copperline/engine';
 import type { Jobs } from './jobs.js';
 import { ensureLibTable, footprintInfo, partOps, resolveParts, searchFootprints, type PartSpec } from './library.js';
 import { delta, deltaText, preview, type Delta } from './preview.js';
-import type { LayoutJob, LayoutJobs, LayoutKind, LayoutScope } from './layout.js';
+import { layoutSettings, type LayoutJob, type LayoutJobs, type LayoutKind, type LayoutScope } from './layout.js';
 import type { PublicSession, Sessions } from './sessions.js';
 import type { Snapshots } from './snapshot.js';
 
@@ -62,8 +63,27 @@ export function toAnchor(a: unknown): { anchor: Anchor; at?: { x_mm: number; y_m
   return m;
 }
 
-/** A design action and its arguments as engine ops. */
-export function opsFor(action: string, args: Record<string, unknown>): Op[] {
+/** A new pour from add_zone's arguments; the board and project rules fill in what was left out. */
+function zoneOp(a: Record<string, unknown>, env?: { board: Board; dir: string }): Op {
+  let outline = Array.isArray(a.outline) ? (a.outline as unknown[][]).map((p) => [Number(p[0]), Number(p[1])] as [number, number]) : undefined;
+  if (!outline) {
+    const segs = env?.board.outline ?? [];
+    if (!segs.length) throw new HttpError(400, 'add_zone needs an outline: the board has none to default to');
+    const xs = segs.flatMap((q) => [q.a[0], q.b[0]]);
+    const ys = segs.flatMap((q) => [q.a[1], q.b[1]]);
+    const [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    outline = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  }
+  const classes = (env ? layoutSettings(env.dir).netclasses : undefined) as Record<string, { clearance?: number }> | undefined;
+  const opt = (k: string, d: number): number => (typeof a[k] === 'number' ? (a[k] as number) : d);
+  return { kind: 'add_zone', net: String(a.net), layers: (a.layers as unknown[]).map(String), outline,
+    clearance_mm: opt('clearance_mm', Math.max(0.3, classes?.Default?.clearance ?? 0)), min_width_mm: opt('min_width_mm', 0.25),
+    thermal_gap_mm: opt('thermal_gap_mm', 0.5), thermal_bridge_mm: opt('thermal_bridge_mm', 0.5), connect: a.connect === 'solid' ? 'solid' : 'thermal',
+    ...(typeof a.priority === 'number' && a.priority > 0 ? { priority: a.priority } : {}) };
+}
+
+/** A design action and its arguments as engine ops (env: the board and project, for actions with defaults from them). */
+export function opsFor(action: string, args: Record<string, unknown>, env?: { board: Board; dir: string }): Op[] {
   const d = decl(action);
   if (!d || d.kind !== 'design' || d.who === 'person') throw new HttpError(400, `${action} is not a design action an agent can offer`);
   const { summary: _s, ...rest } = args;
@@ -74,6 +94,9 @@ export function opsFor(action: string, args: Record<string, unknown>): Op[] {
       width_mm: Number(rest.width_mm), layer: String(rest.layer), net: String(rest.net) }];
     case 'delete_track': return [{ kind: 'delete_track', uuid: String(rest.uuid) }];
     case 'set_lock': return [{ kind: 'set_lock', ref: String(rest.ref), locked: rest.locked === true }];
+    case 'delete_via': return [{ kind: 'delete_via', uuid: String(rest.uuid) }];
+    case 'add_zone': return [zoneOp(rest, env)];
+    case 'fill_zones': return [{ kind: 'fill_zones' }];
   }
   throw new HttpError(400, `${action} has no edit`);
 }
@@ -336,6 +359,9 @@ export function makeHandlers(deps: Deps): { handlers: Record<string, Handler>; n
     add_track: async (a, ctx) => edit(ctx, opsFor('add_track', a), String(a.summary)),
     delete_track: async (a, ctx) => edit(ctx, opsFor('delete_track', a), String(a.summary)),
     set_lock: async (a, ctx) => edit(ctx, opsFor('set_lock', a), str(a.summary) ?? `${a.locked ? 'Lock' : 'Unlock'} ${String(a.ref)}`),
+    delete_via: async (a, ctx) => edit(ctx, opsFor('delete_via', a), String(a.summary)),
+    add_zone: async (a, ctx) => edit(ctx, opsFor('add_zone', a, { board: board(), dir: deps.dir }), String(a.summary)),
+    fill_zones: async (a, ctx) => edit(ctx, opsFor('fill_zones', a), str(a.summary) ?? 'Refill the pours'),
 
     // build
     find_footprint: async ({ text, limit }) => {
@@ -485,7 +511,7 @@ export function makeHandlers(deps: Deps): { handlers: Record<string, Handler>; n
     // sight
     snapshot: async (a) => deps.snapshots.take(a as never),
     preview: async ({ actions, only }, ctx) => {
-      const ops = (actions as { action: string; args: Record<string, unknown> }[]).flatMap((x) => opsFor(x.action, x.args));
+      const ops = (actions as { action: string; args: Record<string, unknown> }[]).flatMap((x) => opsFor(x.action, x.args, { board: board(), dir: deps.dir }));
       if (ctx.principal.kind === 'agent') deps.onTrying?.(ctx.principal.name, ops);
       const ids = Array.isArray(only) && only.length ? only.map(String) : ['drc'];
       const r = await preview(deps.dir, project.pcbFile, ops, deps.checks, await evidence(), ids);

@@ -28,6 +28,12 @@ export class Project {
   /** The commit the studio last saw or made; anything else at HEAD moved outside the studio. */
   private knownHead = '';
 
+  /**
+   * Fills the pours of board text (KiCad, run as a separate program, set by the host). Changes that add a pour or ask
+   * for a refill go through it before they are written; without one, such a change is refused.
+   */
+  zoneFiller: ((text: string) => Promise<string>) | undefined;
+
   /** Folders inside this one that hold other boards (relative): their files and commits are not this board's. */
   protected exclude: readonly string[] = [];
 
@@ -390,6 +396,10 @@ export class Project {
     let text: string;
     try {
       text = given ?? applyOps(this.readPcb(), change.ops);
+      if (given === undefined && change.ops.some((o) => o.kind === 'add_zone' || o.kind === 'fill_zones')) {
+        if (!this.zoneFiller) throw new EditError('conflict', 'pours cannot be filled here (no KiCad): the change was not applied');
+        try { text = await this.zoneFiller(text); } catch (e) { throw new EditError('conflict', errorText(e)); }
+      }
     } catch (e) {
       if (!(e instanceof EditError)) throw e;
       if (accepting) {

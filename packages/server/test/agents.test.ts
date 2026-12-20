@@ -49,6 +49,30 @@ describe('agents and the person', () => {
     expect(await new Promise((r) => { ws.on('error', () => r('error')); ws.on('unexpected-response', (_q, res) => r(res.statusCode)); })).toBe(401);
   });
 
+  it('add a ground pour as a proposal that applies filled by KiCad, refill pours, and delete a via', async () => {
+    const st = await studio();
+    const zone = { net: '/VSYS', layers: ['F.Cu'], outline: [[150, 140], [160, 140], [160, 150], [150, 150]], priority: 5, summary: 'VSYS pour' };
+    const r = await agent(st, '/api/do/add_zone', zone);
+    expect(r.status, JSON.stringify(r.data)).toBe(200);
+    expect(r.data.state).toBe('proposed');
+    expect(r.data.ops[0]).toMatchObject({ kind: 'add_zone', net: '/VSYS', clearance_mm: expect.any(Number), connect: 'thermal' });
+    expect((await person(st, '/api/do/accept', { id: r.data.id })).status).toBe(200);
+    const z = st.project.board().zones.find((x) => x.net === '/VSYS' && !x.keepout)!;
+    expect(z.outline).toEqual(zone.outline);
+    const text = readFileSync(join(st.project.dir, PCB), 'utf8');
+    expect(text.slice(text.indexOf(z.uuid)).split('\n\t(zone')[0]).toContain('filled_polygon');
+    expect((await agent(st, '/api/do/fill_zones', { summary: 'Refill' })).data.state).toBe('applied');
+    // A pour over the whole board when no outline is given.
+    const whole = await agent(st, '/api/do/add_zone', { net: '/GND', layers: ['B.Cu'], summary: 'GND pour' });
+    expect(whole.data.ops[0].outline.length).toBeGreaterThanOrEqual(4);
+    expect((await agent(st, '/api/do/add_zone', { net: 'NOPE', layers: ['F.Cu'], summary: 'x' })).data.state).toBe('rejected');
+    const locked = new Set(st.project.board().footprints.filter((f) => f.locked).flatMap((f) => f.pads.map((p) => `${p.x_mm},${p.y_mm}`)));
+    const via = st.project.board().vias.find((v) => !locked.has(`${v.x_mm},${v.y_mm}`))!;
+    const del = await agent(st, '/api/do/delete_via', { uuid: via.uuid, summary: 'Drop a via' });
+    expect(del.data.state).toBe('applied');
+    expect(st.project.board().vias.some((v) => v.uuid === via.uuid)).toBe(false);
+  }, 120_000);
+
   it('take the author from the token, not from what the request claims', async () => {
     const st = await studio();
     const r = await agent(st, '/api/do/move_part', { ref: 'U6', x_mm: u6(st).x_mm + 1, y_mm: u6(st).y_mm, rot_deg: u6(st).rot_deg, summary: 'Nudge', author: { kind: 'person' } });

@@ -5,7 +5,7 @@
 import { createReadStream, existsSync, readFileSync, statSync, watch } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import { ALL_CHECKS, board3d, CACHE_DIR, modelCache, partModels, splitObj, currentEvidence, EvidenceStore, OUT_DIR, runChecks, type CheckAdapter, type EvidenceView } from '@copperline/checks';
+import { ALL_CHECKS, board3d, CACHE_DIR, fillZones, modelCache, partModels, splitObj, currentEvidence, EvidenceStore, OUT_DIR, runChecks, type CheckAdapter, type EvidenceView } from '@copperline/checks';
 import { Project, type EngineEvent } from '@copperline/engine';
 import type { WebSocket } from 'ws';
 import { HttpError, makeHandlers, type Ctx, type Handlers, type Principal } from './handlers.js';
@@ -80,6 +80,7 @@ function callTarget(args: Record<string, unknown>): { target?: string; addresses
 
 export async function openBoardHost(o: HostOptions): Promise<BoardHost> {
   const project = await Project.open(o.dir, Date.now, { exclude: o.exclude ?? [] });
+  project.zoneFiller = (text) => fillZones(o.dir, project.pcbFile, text);
   const checks = o.checks ?? ALL_CHECKS;
   const store = new EvidenceStore(o.dir);
   const clients = new Set<WebSocket>();

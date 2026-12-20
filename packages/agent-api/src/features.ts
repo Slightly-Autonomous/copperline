@@ -57,6 +57,22 @@ export const board = defineFeature({
       permission: 'propose', kind: 'design', who: 'both', approval: 'Applies in Watch mode; a proposal after take-over, on a locked part, or without apply.' },
     { name: 'delete_track', doc: 'Delete one track segment by uuid.', input: { uuid: z.string(), summary }, example: { uuid: '00000000-0000-0000-0000-000000000000', summary: 'Delete a stub' },
       permission: 'propose', kind: 'design', who: 'both', approval: 'Applies in Watch mode; a proposal after take-over, on a locked part, or without apply.' },
+    { name: 'delete_via', doc: 'Delete one via by uuid (get_part lists the vias on a part\'s pads; get net:<name> a net\'s).', input: { uuid: z.string(), summary },
+      example: { uuid: '00000000-0000-0000-0000-000000000000', summary: 'Remove a via in a pad' },
+      permission: 'propose', kind: 'design', who: 'both', approval: 'Applies in Watch mode; a proposal after take-over, on a locked part, or without apply.' },
+    { name: 'add_zone', doc: 'Add a copper pour (zone) on a net, e.g. a GND pour on B.Cu. KiCad, run as a separate program, fills it when the '
+      + 'change applies; the router then leaves that net to the pour. outline defaults to the board outline\'s box (KiCad keeps the edge clearance); '
+      + 'clearance_mm defaults to the larger of 0.3 mm and the Default class clearance (KiCad also keeps each net\'s own class clearance); '
+      + 'connect is thermal (spokes, the default) or solid.',
+      input: { net: z.string(), layers: z.array(z.string()).min(1), outline: z.array(z.tuple([mm, mm])).min(3).optional(),
+        clearance_mm: z.number().positive().optional(), min_width_mm: z.number().positive().optional(), thermal_gap_mm: z.number().positive().optional(),
+        thermal_bridge_mm: z.number().positive().optional(), connect: z.enum(['thermal', 'solid']).optional(),
+        priority: z.number().int().min(0).optional().describe('higher fills first where pours overlap'), summary },
+      example: { net: 'GND', layers: ['B.Cu'], summary: 'GND pour on the bottom' },
+      permission: 'propose', kind: 'design', who: 'both', approval: 'A proposal the person accepts, unless your session has autopilot.' },
+    { name: 'fill_zones', doc: 'Refill every pour with KiCad (after routing changed what they flow around). Changes no other copper.',
+      input: { summary: summary.optional() }, example: { summary: 'Refill pours' },
+      permission: 'propose', kind: 'design', who: 'both', approval: 'Applies in Watch mode; a proposal after take-over or without apply.' },
     { name: 'set_lock', doc: 'Lock or unlock a part. A locked part can be proposed about but never changed directly.', input: { ref: z.string(), locked: z.boolean(), summary: summary.optional() },
       example: { ref: 'U6', locked: true }, permission: 'propose', kind: 'design', who: 'both', approval: 'Always a proposal the person accepts or rejects, unless your session has autopilot.' },
   ],

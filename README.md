@@ -378,7 +378,8 @@ A false alarm gets fixed in watchingeye, with a self-test there.
   the proposal. The grown board is a rectangle sized by a rule of thumb, not a minimum. A legal layout is
   never traded for a worse one: when placement finds nothing better it moves nothing (on a board that is
   already laid out it usually finds nothing better; it cannot yet refine one). The job shows its step,
-  the part it is legalising and the time left. Ground pours are not drawn.
+  the part it is legalising and the time left. Jobs draw no pours: an agent adds one with `add_zone`, and
+  KiCad (run as a separate program) fills it when the change applies (`fill_zones` refills after routing).
 - The router keeps KiCad's clearance rule (between two nets, the larger of their two classes' clearances) and
   routes each net at its class's track width or not at all: what will not fit at width stays open and is
   listed in the job's result. It never necks a net down, since KiCad's DRC does not check class widths.

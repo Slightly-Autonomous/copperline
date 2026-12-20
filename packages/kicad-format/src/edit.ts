@@ -212,6 +212,33 @@ export function deleteVia(text: string, uuid: string): string {
   return apply(text, [removal(text, via)]);
 }
 
+/** A copper pour as add_zone writes it. connect: thermal reliefs to pads, or solid copper into them. */
+export interface NewZone {
+  net: string; layers: string[]; outline: [number, number][]; clearance_mm: number; min_width_mm: number;
+  thermal_gap_mm: number; thermal_bridge_mm: number; connect: 'thermal' | 'solid'; priority?: number; uuid?: string;
+}
+
+/** Add a copper pour, unfilled (KiCad fills it: see fillZones in @copperline/checks). Only lines are added. */
+export function addZone(text: string, z: NewZone): { text: string; uuid: string } {
+  const board = readBoard(text);
+  if (!board.nets.includes(z.net)) throw new EditError('bad_net', `unknown net: ${z.net}`);
+  for (const l of z.layers) if (!board.layers.some((x) => x.name === l && l.endsWith('.Cu'))) throw new EditError('bad_layer', `not a copper layer: ${l}`);
+  if (!z.layers.length) throw new EditError('bad_layer', 'a pour needs at least one copper layer');
+  if (z.outline.length < 3) throw new EditError('bad_shape', 'a pour outline needs at least three points');
+  const uuid = z.uuid ?? randomUUID();
+  const layer = z.layers.length === 1 ? `\t\t(layer ${quote(z.layers[0]!)})` : `\t\t(layers ${z.layers.map(quote).join(' ')})`;
+  const block = [
+    '\t(zone', `\t\t(net ${quote(z.net)})`, layer, `\t\t(uuid ${quote(uuid)})`, '\t\t(hatch edge 0.5)',
+    ...(z.priority ? [`\t\t(priority ${Math.round(z.priority)})`] : []),
+    `\t\t(connect_pads${z.connect === 'solid' ? ' yes' : ''}`, `\t\t\t(clearance ${fmt(z.clearance_mm)})`, '\t\t)',
+    `\t\t(min_thickness ${fmt(z.min_width_mm)})`,
+    '\t\t(fill yes', `\t\t\t(thermal_gap ${fmt(z.thermal_gap_mm)})`, `\t\t\t(thermal_bridge_width ${fmt(z.thermal_bridge_mm)})`, '\t\t\t(island_removal_mode 0)', '\t\t)',
+    '\t\t(polygon', '\t\t\t(pts', `\t\t\t\t${z.outline.map(([x, y]) => `(xy ${fmt(x)} ${fmt(y)})`).join(' ')}`, '\t\t\t)', '\t\t)',
+    '\t)',
+  ].join('\n');
+  return { text: apply(text, [insertAfter(parse(text), ['zone', 'via', 'segment'], [block])]), uuid };
+}
+
 /** Put a part's reference at a board position, optionally on another layer (e.g. F.Fab when there is no room on the silkscreen). */
 export function moveRefText(text: string, ref: string, x_mm: number, y_mm: number, layer?: string): string {
   const fp = findFootprint(parse(text), ref);
