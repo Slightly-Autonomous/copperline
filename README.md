@@ -383,6 +383,8 @@ A false alarm gets fixed in watchingeye, with a self-test there.
 - The router keeps KiCad's clearance rule (between two nets, the larger of their two classes' clearances) and
   routes each net at its class's track width or not at all: what will not fit at width stays open and is
   listed in the job's result. It never necks a net down, since KiCad's DRC does not check class widths.
+  It never puts a via in or against an SMD pad (vias are tented, not filled), and the short off-grid pieces
+  that join a route onto pad centres are clearance-checked; an agent places stitching vias with `add_via`.
 - Turning a description into a circuit is the agent's (language model's) work. `scripts/agent-e2e.mjs`
   covers everything after that with a circuit written into the script.
 - EasyEDA models on the fixture (fetched 2026-12-09): U1, U9 and U10 fit by pad number within 0.03 mm;

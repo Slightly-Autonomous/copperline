@@ -10,6 +10,10 @@ Ported from Talos `maze_route.py` (the repair pass after Freerouting) and widene
   window around it that grows when it fails: 8 directions, a cost for turning, a via to change layer where a
   via fits. Shortest connections go first; each new route is a wall for the nets after it.
 - Nets with a copper pour are left to the pour. Locked parts' copper is never ripped up.
+- No via in or touching an SMD pad, of any net: the fab's vias are tented, not filled, so a via there wicks solder.
+- The short off-grid pieces that join a route's grid ends to the pad centres are checked against the copper
+  itself (the grid only knows cell centres); where one would break clearance the route ends on the pad off
+  centre, or stays open.
 - Repair (--repair): rip up each track in a clearance violation and route what that leaves open.
 
 Scope: {"nets": [...]} routes those nets, {"refs": [...]} the nets of those parts, nothing routes every net.
@@ -38,6 +42,7 @@ VIA_COST = 30.0  # in grid steps: prefer staying on a layer
 WINDOWS_MM = (3.0, 10.0)
 MAX_EXPANSIONS = 150_000
 EPS_MM = 1e-6  # a track edge exactly at the clearance is legal (KiCad flags only less), whatever the float noise
+VIA_PAD_WEB_MM = 0.05  # a via's copper stays this far outside any SMD pad (vias are tented, never filled: no via in a pad)
 
 
 PAD_HOLE = "\0pad"  # a part's hole: no via's net matches it
@@ -80,10 +85,16 @@ class Grid:
             if v["uuid"] not in skip_vias:
                 self.add_hole(v["x_mm"], v["y_mm"], v.get("drill_mm", s["drill_mm"]), v["net"])
         # Parts' drilled holes too (pins and unplated pegs): never shared with a via, whatever their net.
+        # SMD pads (no hole), bucketed by millimetre: no via goes in or against one, its own net's included.
+        self.smd: dict = {}
+        self.max_smd = 0.0
         for f in board["footprints"]:
             for p in f["pads"]:
                 if p.get("drill_mm"):
                     self.add_hole(p["x_mm"], p["y_mm"], p["drill_mm"], PAD_HOLE)
+                elif pad_layers(p):
+                    self.smd.setdefault((int(p["x_mm"]), int(p["y_mm"])), []).append(p)
+                    self.max_smd = max(self.max_smd, max(p["w_mm"], p["h_mm"]))
         for z in board.get("zones", []):
             ko = z.get("keepout")
             if not ko:
@@ -198,6 +209,13 @@ class Grid:
                         return hn == net  # the same via, reused; another net's hole is never shared
                     if d < (hd + self.s["drill_mm"]) / 2 + gap:
                         return False
+        vr = self.s["via_mm"] / 2 + VIA_PAD_WEB_MM
+        r = math.ceil(self.max_smd / 2 + vr)
+        for bx in range(int(x) - r, int(x) + r + 1):
+            for by in range(int(y) - r, int(y) + r + 1):
+                for p in self.smd.get((bx, by), ()):
+                    if pad_seg_gap(p, (x, y, x, y)) < vr - EPS_MM:
+                        return False
         k = math.ceil((self.s["via_mm"] / 2 - self.half) / self.g)
         for L in LAYERS:
             o = self.own[L]
@@ -287,8 +305,73 @@ class Grid:
         return None
 
 
-def path_items(grid: Grid, path, net, a, b):
-    """Grid path to tracks and vias: straight runs merged, ends snapped onto the pad centres."""
+class Copper:
+    """Every piece of copper by 2 mm bucket, to check exactly what the grid rounds: the pieces from a route's
+    grid ends onto the pad centres."""
+
+    B = 2.0
+
+    def __init__(self, board, s):
+        self.s = s
+        self.buckets: dict = {}
+        self._cl: dict = {}
+        self.margin = max([c.get("clearance") or 0 for c in (s.get("netclasses") or {}).values()] + [s["clearance_mm"]]) + 0.1
+        for f in board["footprints"]:
+            for p in f["pads"]:
+                self._put(("pad", p, pad_layers(p)), pad_box(p))
+        for v in board["vias"]:
+            self.add({"kind": "add_via", **v})
+        for t in board["tracks"]:
+            self.add({"kind": "add_track", **t})
+
+    def _put(self, item, b):
+        B = self.B
+        for bi in range(int(b[0] // B), int(b[2] // B) + 1):
+            for bj in range(int(b[1] // B), int(b[3] // B) + 1):
+                self.buckets.setdefault((bi, bj), []).append(item)
+
+    def add(self, o):
+        if o["kind"] == "add_via":
+            r = o["size_mm"] / 2
+            self._put(("via", o, set(LAYERS)), (o["x_mm"] - r, o["y_mm"] - r, o["x_mm"] + r, o["y_mm"] + r))
+        elif o["kind"] == "add_track" and o["layer"] in LAYERS:
+            w = o["width_mm"] / 2
+            self._put(("track", o, {o["layer"]}), (min(o["x1_mm"], o["x2_mm"]) - w, min(o["y1_mm"], o["y2_mm"]) - w,
+                                                 max(o["x1_mm"], o["x2_mm"]) + w, max(o["y1_mm"], o["y2_mm"]) + w))
+
+    def clear(self, seg, width_mm, layer, net) -> bool:
+        """True when a track (seg, width, layer, net) keeps the pair's clearance from every other net's copper."""
+        w = width_mm / 2
+        m = w + self.margin
+        B = self.B
+        seen = set()
+        for bi in range(int((min(seg[0], seg[2]) - m) // B), int((max(seg[0], seg[2]) + m) // B) + 1):
+            for bj in range(int((min(seg[1], seg[3]) - m) // B), int((max(seg[1], seg[3]) + m) // B) + 1):
+                for kind, o, ls in self.buckets.get((bi, bj), ()):
+                    if id(o) in seen or o["net"] == net or layer not in ls or (not o["net"] and kind != "pad"):
+                        continue
+                    seen.add(id(o))
+                    if kind == "pad":
+                        gap = pad_seg_gap(o, seg) - w
+                    elif kind == "via":
+                        gap = seg_point_dist(*seg, o["x_mm"], o["y_mm"]) - o["size_mm"] / 2 - w
+                    else:
+                        gap = seg_seg_dist(seg, (o["x1_mm"], o["y1_mm"], o["x2_mm"], o["y2_mm"])) - w - o["width_mm"] / 2
+                    key = (net, o["net"])
+                    if key not in self._cl:
+                        self._cl[key] = pair_clearance(self.s, net, o["net"]) - EPS_MM
+                    if gap < self._cl[key]:
+                        return False
+        return True
+
+
+def path_items(grid: Grid, path, net, a, b, copper: Copper | None = None, pads=(None, None)):
+    """Grid path to tracks and vias: straight runs merged, ends joined to the pad centres.
+
+    With copper (the board's copper as it stands), each join is checked: the end segment bent onto the centre if
+    that keeps clearance, else a short separate piece from the grid end to the centre, else the route ends where
+    the grid has it if that is on the pad's copper (pads: the two pads); otherwise None (the connection stays open).
+    """
     s = grid.s
     tracks, vias = [], []
     run = [path[0]]
@@ -316,15 +399,41 @@ def path_items(grid: Grid, path, net, a, b):
         else:
             run.append(st)
     flush(run)
-    # Snap the two ends onto the pads.
+
+    def ok(t):
+        return copper is None or copper.clear((t["x1_mm"], t["y1_mm"], t["x2_mm"], t["y2_mm"]), t["width_mm"], t["layer"], net)
+
+    def join(t, end, c, pad):
+        """Join track t's end ("1" or "2") to the pad centre c; the pieces to add, or None when no join is legal."""
+        xk, yk = f"x{end}_mm", f"y{end}_mm"
+        gx, gy = t[xk], t[yk]
+        cx, cy = r4(c[0]), r4(c[1])
+        if (gx, gy) == (cx, cy):
+            return []
+        bent = {**t, xk: cx, yk: cy}
+        if ok(bent):
+            t[xk], t[yk] = cx, cy
+            return []
+        piece = {**t, "x1_mm": gx, "y1_mm": gy, "x2_mm": cx, "y2_mm": cy}
+        if ok(piece):
+            return [piece]
+        if pad is not None and pad_seg_gap(pad, (gx, gy, gx, gy)) == 0:
+            return []  # the grid end is on the pad's copper: connected, off centre
+        return None
+
     if tracks:
-        first = next(t for t in tracks)
-        first["x1_mm"], first["y1_mm"] = r4(a[0]), r4(a[1])
-        last = tracks[-1]
-        last["x2_mm"], last["y2_mm"] = r4(b[0]), r4(b[1])
+        first, last = tracks[0], tracks[-1]
+        pa = join(first, "1", a, pads[0])
+        pb = join(last, "2", b, pads[1])
+        if pa is None or pb is None:
+            return None
+        tracks = pa + tracks + pb
     else:  # the pads touch, or only a via between them
         L = path[0][2]
-        tracks.append({"x1_mm": r4(a[0]), "y1_mm": r4(a[1]), "x2_mm": r4(b[0]), "y2_mm": r4(b[1]), "width_mm": s["track_mm"], "layer": L, "net": net})
+        t = {"x1_mm": r4(a[0]), "y1_mm": r4(a[1]), "x2_mm": r4(b[0]), "y2_mm": r4(b[1]), "width_mm": s["track_mm"], "layer": L, "net": net}
+        if (t["x1_mm"], t["y1_mm"]) != (t["x2_mm"], t["y2_mm"]) and not ok(t):
+            return None
+        tracks.append(t)
     return [t for t in tracks if (t["x1_mm"], t["y1_mm"]) != (t["x2_mm"], t["y2_mm"])], vias
 
 
@@ -459,6 +568,7 @@ def route_pass(board, s, all_nets, tracks, vias, pairs, rules, base_ops, score0)
     grids: dict = {}
     for w, c in sorted({(r["track_mm"], r["clearance_mm"]) for r in rules.values()}):
         grids[(w, c)] = Grid({**board, "tracks": tracks, "vias": vias}, {**s, "track_mm": w, "clearance_mm": c}, all_nets, set(), set())
+    copper = Copper({**board, "tracks": tracks, "vias": vias}, s)
     ops: list = []
     failed = []
     last_emit = 0.0
@@ -484,14 +594,16 @@ def route_pass(board, s, all_nets, tracks, vias, pairs, rules, base_ops, score0)
             path = grid.search(nid, A, Bp, margin)
             if path:
                 break
-        if not path:
+        items = path_items(grid, path, net, A, Bp, copper, (a, b)) if path else None
+        if not items:
             failed.append(pair)
             score["failed"] += 1
             score["open"] = len(pairs) - score["routed"] - score["failed"]
             continue
-        ts, vs = path_items(grid, path, net, A, Bp)
+        ts, vs = items
         new = [track_op(t) for t in ts] + [{"kind": "add_via", **v} for v in vs]
         for o in new:
+            copper.add(o)
             for gr in grids.values():
                 claim(gr, o)
         score["length_mm"] = round(score["length_mm"] + sum(math.hypot(t["x2_mm"] - t["x1_mm"], t["y2_mm"] - t["y1_mm"]) for t in ts), 2)

@@ -262,6 +262,37 @@ class Route(unittest.TestCase):
         self.assertEqual((res["score"]["routed"], res["score"]["failed"]), (0, 1), res["summary"])
         self.assertTrue(any("PWR_A" in f and "1.0 mm" in f for f in res["failed"]), res["failed"])
 
+    def test_never_puts_a_via_in_an_smd_pad(self):
+        # Net A: a top pad and a bottom pad stacked on each other. The cheapest path is one via in the middle of both
+        # pads; with tented (unfilled) vias that wicks solder, so the via has to sit beside the pads.
+        top = part("U1", 10, 5, [pad(1, "A", 10, 5, w=1.2, h=1.2)], w=1.4, h=1.4)
+        bot = part("U2", 10, 5, [pad(1, "A", 10, 5, w=1.2, h=1.2, layers=("B.Cu",))], w=1.4, h=1.4)
+        b = board([top, bot])
+        g = Grid(b, S, ["A"], set(), set())
+        self.assertFalse(g.via_fits(*g.cell(10, 5), g.net_id["A"]))
+        self.assertFalse(g.via_fits(*g.cell(10.6, 5), g.net_id["A"]))  # half a via over the pad edge is in the pad too
+        self.assertTrue(g.via_fits(*g.cell(11.5, 5), g.net_id["A"]))
+        _, res = run("route.py", {"board": b, "settings": S})
+        self.assertEqual(res["score"]["routed"], 1, res["summary"])
+        done = apply(b, res["ops"])
+        self.assertEqual(len(islands(done, "A")), 1)
+        vias = [o for o in res["ops"] if o["kind"] == "add_via"]
+        self.assertTrue(vias)
+        for v in vias:
+            self.assertGreaterEqual(math.hypot(max(abs(v["x_mm"] - 10) - 0.6, 0), max(abs(v["y_mm"] - 5) - 0.6, 0)), v["size_mm"] / 2, v)
+
+    def test_the_end_onto_an_off_grid_pad_centre_keeps_clearance(self):
+        # Net A's pad centre is 0.04 mm off the 0.1 mm grid, towards net C's pad. The grid cell next to it is legal by
+        # 0.015 mm, the true centre is 0.025 mm too close: snapping the track end onto the centre would break clearance.
+        tgt = part("U1", 10.04, 5, [pad(1, "A", 10.04, 5, w=0.2, h=1.0), pad(2, "C", 10.45, 5, w=0.2, h=1.0)], w=1.0, h=1.2)
+        src = part("R1", 2, 5, [pad(1, "A", 2, 5)])
+        b = board([src, tgt])
+        _, res = run("route.py", {"board": b, "settings": S, "scope": {"nets": ["A"]}})
+        self.assertEqual(res["score"]["routed"], 1, res["summary"])
+        done = apply(b, res["ops"])
+        self.assertEqual(violations(done, S), set())
+        self.assertEqual(len(islands(done, "A")), 1)
+
     def test_same_input_same_result(self):
         b = two_resistors()
         self.assertEqual(run("route.py", {"board": b, "settings": S})[1]["ops"], run("route.py", {"board": b, "settings": S})[1]["ops"])
