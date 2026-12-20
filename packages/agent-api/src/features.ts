@@ -60,6 +60,17 @@ export const board = defineFeature({
     { name: 'delete_via', doc: 'Delete one via by uuid (get_part lists the vias on a part\'s pads; get net:<name> a net\'s).', input: { uuid: z.string(), summary },
       example: { uuid: '00000000-0000-0000-0000-000000000000', summary: 'Remove a via in a pad' },
       permission: 'propose', kind: 'design', who: 'both', approval: 'Applies in Watch mode; a proposal after take-over, on a locked part, or without apply.' },
+    { name: 'add_via', doc: 'Add one via (top to bottom) on a net, e.g. a stitching via that joins pour islands. size_mm and drill_mm default to '
+      + 'the net class\'s via (the project\'s net classes; Default when no pattern matches). Refused in or touching an SMD pad: vias are tented, '
+      + 'never filled, so a via in a pad wicks solder. KiCad\'s DRC (run after the change) judges its clearance.',
+      input: { x_mm: mm, y_mm: mm, net: z.string(), size_mm: z.number().positive().optional(), drill_mm: z.number().positive().optional(), summary },
+      example: { x_mm: 120, y_mm: 100, net: 'GND', summary: 'Stitch the GND pour islands' },
+      permission: 'propose', kind: 'design', who: 'both', approval: 'Applies in Watch mode; a proposal after take-over, on a locked part, or without apply.' },
+    { name: 'set_pins', doc: 'Rewire pins of a part already on the board (an ECO): pins maps pad numbers to nets, new nets included, e.g. a current-sense pin '
+      + 'moved to its own Kelvin net. Tracks and vias on those pads stay as they are (DRC shows what no longer fits); the schematic follows.',
+      input: { ref: z.string().min(1), pins: z.record(z.string(), z.string().min(1)).describe('pad number to net name, e.g. {"1":"SENSE_K"}'), summary },
+      example: { ref: 'U1', pins: { '1': 'SENSE_K' }, summary: 'Kelvin sense for U1' },
+      permission: 'propose', kind: 'design', who: 'both', approval: 'A proposal the person accepts, unless your session has autopilot.' },
     { name: 'add_zone', doc: 'Add a copper pour (zone) on a net, e.g. a GND pour on B.Cu. KiCad, run as a separate program, fills it when the '
       + 'change applies; the router then leaves that net to the pour. outline defaults to the board outline\'s box (KiCad keeps the edge clearance); '
       + 'clearance_mm defaults to the larger of 0.3 mm and the Default class clearance (KiCad also keeps each net\'s own class clearance); '

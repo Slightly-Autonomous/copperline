@@ -73,6 +73,50 @@ describe('agents and the person', () => {
     expect(st.project.board().vias.some((v) => v.uuid === via.uuid)).toBe(false);
   }, 120_000);
 
+  it('add a stitching via sized by its net class, refuse one in an SMD pad, and rewire a part\'s pins', async () => {
+    const dir = await tempProject();
+    const pro = join(dir, 'TL-SN-002.kicad_pro');
+    const p = JSON.parse(readFileSync(pro, 'utf8'));
+    Object.assign(p.net_settings.classes.find((c: { name: string }) => c.name === 'Power'), { via_diameter: 0.9, via_drill: 0.45 });
+    writeFileSync(pro, JSON.stringify(p, null, 2));
+    git(dir, 'commit', '-qam', 'Bigger Power vias');
+    const st = await studio({ dir });
+    const b = st.project.board();
+    // A spot at least 2 mm from every pad, inside the outline's box.
+    const xs = b.outline.flatMap((q) => [q.a[0], q.b[0]]);
+    const ys = b.outline.flatMap((q) => [q.a[1], q.b[1]]);
+    const pads = b.footprints.flatMap((f) => f.pads);
+    let spot: [number, number] | undefined;
+    for (let x = Math.min(...xs) + 2; x < Math.max(...xs) - 2 && !spot; x += 0.5)
+      for (let y = Math.min(...ys) + 2; y < Math.max(...ys) - 2 && !spot; y += 0.5)
+        if (pads.every((q) => Math.hypot(q.x_mm - x, q.y_mm - y) > 2)) spot = [x, y];
+    expect(spot).toBeDefined();
+    const power = await agent(st, '/api/do/add_via', { x_mm: spot![0], y_mm: spot![1], net: '/USB_VBUS', summary: 'Stitch VBUS' });
+    expect(power.status, JSON.stringify(power.data)).toBe(200);
+    expect(power.data.state).toBe('applied');
+    expect(power.data.ops[0]).toMatchObject({ kind: 'add_via', net: '/USB_VBUS', size_mm: 0.9, drill_mm: 0.45 });
+    expect(st.project.board().vias.some((v) => v.net === '/USB_VBUS' && v.size_mm === 0.9 && Math.abs(v.x_mm - spot![0]) < 1e-6)).toBe(true);
+    const plain = await agent(st, '/api/do/add_via', { x_mm: spot![0] + 1.5, y_mm: spot![1], net: '/GND', summary: 'Stitch GND' });
+    expect(plain.data.ops[0]).toMatchObject({ size_mm: 0.65, drill_mm: 0.3 });
+    const given = await agent(st, '/api/do/add_via', { x_mm: spot![0], y_mm: spot![1] + 1.5, net: '/GND', size_mm: 0.8, drill_mm: 0.4, summary: 'Stitch GND' });
+    expect(given.data.ops[0]).toMatchObject({ size_mm: 0.8, drill_mm: 0.4 });
+    // In an SMD pad, or with half the via over its edge: refused (vias are tented, never filled).
+    const smd = pads.find((q) => !q.drill_mm && q.net && q.w_mm >= 0.5 && q.h_mm >= 0.5)!;
+    for (const dx of [0, smd.w_mm / 2]) {
+      const r = await agent(st, '/api/do/add_via', { x_mm: smd.x_mm + dx, y_mm: smd.y_mm, net: smd.net, summary: 'In a pad' });
+      expect(r.status, JSON.stringify(r.data)).toBe(400);
+      expect(r.data.error).toMatch(/SMD pad/);
+    }
+    // Rewire two pins of a part (an ECO): a proposal unless autopilot, applied when accepted; the schematic follows.
+    const part = b.footprints.find((f) => !f.locked && f.pads.length >= 2 && f.pads.every((q) => q.net))!;
+    const set = await agent(st, '/api/do/set_pins', { ref: part.ref, pins: { [part.pads[0]!.number]: 'KELVIN_A' }, summary: 'Kelvin sense' });
+    expect(set.status, JSON.stringify(set.data)).toBe(200);
+    expect(set.data.state).toBe('proposed');
+    expect((await person(st, '/api/do/accept', { id: set.data.id })).status).toBe(200);
+    expect(st.project.board().footprints.find((f) => f.ref === part.ref)!.pads[0]!.net).toBe('KELVIN_A');
+    expect((await agent(st, '/api/do/set_pins', { ref: part.ref, pins: { '999': 'X' }, summary: 'x' })).data.state).toBe('rejected');
+  }, 120_000);
+
   it('take the author from the token, not from what the request claims', async () => {
     const st = await studio();
     const r = await agent(st, '/api/do/move_part', { ref: 'U6', x_mm: u6(st).x_mm + 1, y_mm: u6(st).y_mm, rot_deg: u6(st).rot_deg, summary: 'Nudge', author: { kind: 'person' } });

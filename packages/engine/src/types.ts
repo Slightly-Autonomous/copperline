@@ -8,6 +8,8 @@ export type Op =
   | { kind: 'set_lock'; ref: string; locked: boolean }
   | { kind: 'add_via'; x_mm: number; y_mm: number; size_mm: number; drill_mm: number; net: string }
   | { kind: 'delete_via'; uuid: string }
+  /** Rewire a part's pins (an ECO): pad number -> net name, new nets included. Tracks and vias stay as they are. */
+  | { kind: 'set_pins'; ref: string; pins: Record<string, string> }
   /** Where a part's reference is printed; layer moves it (e.g. to F.Fab when the silkscreen has no room). */
   | { kind: 'move_ref_text'; ref: string; x_mm: number; y_mm: number; layer?: string }
   /** Replace the drawings tagged `tag` (housing and keep-out marks) with these rectangles. */

@@ -55,6 +55,18 @@ export interface LayoutDeps {
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
 /** The project's own rules from the .kicad_pro (net classes, minimums) and copperline/layout.json and marks.json. */
+/** KiCad's net-class pattern: * any run, ? one character, the rest literal. */
+const globMatch = (pattern: string, name: string): boolean =>
+  new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`).test(name);
+
+/** A net's class and its via, from the project's net classes (layoutSettings): the first matching pattern, else Default. */
+export function netClass(settings: Record<string, unknown>, net: string): { name: string; via_diameter?: number; via_drill?: number; clearance?: number; track_width?: number } {
+  const classes = (settings.netclasses ?? {}) as Record<string, { name: string; via_diameter?: number; via_drill?: number; clearance?: number; track_width?: number }>;
+  const patterns = (settings.patterns ?? []) as { netclass: string; pattern: string }[];
+  const name = patterns.find((p) => globMatch(p.pattern, net))?.netclass ?? 'Default';
+  return classes[name] ?? classes.Default ?? { name: 'Default' };
+}
+
 export function layoutSettings(dir: string): Record<string, unknown> {
   const s: Record<string, unknown> = {};
   const pro = readdirSync(dir).find((f) => f.endsWith('.kicad_pro'));

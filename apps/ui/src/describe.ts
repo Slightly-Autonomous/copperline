@@ -28,6 +28,7 @@ export function describeOp(op: Op, board: Board | null): string {
     case 'set_outline': return `Make the outline ${n(op.x1_mm - op.x0_mm, 1)} × ${n(op.y1_mm - op.y0_mm, 1)} mm`;
     case 'add_zone': return `Pour ${op.net.replace(/^\//, '')} on ${op.layers.map((l) => (l === 'F.Cu' ? 'top' : l === 'B.Cu' ? 'bottom' : l)).join(' and ')}`;
     case 'fill_zones': return 'Refill the pours';
+    case 'set_pins': return `Rewire ${op.ref} (${Object.keys(op.pins).length} pin${Object.keys(op.pins).length === 1 ? '' : 's'})`;
   }
 }
 

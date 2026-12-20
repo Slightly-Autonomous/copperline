@@ -157,6 +157,31 @@ export function setFootprintLocked(text: string, ref: string, locked: boolean): 
   return apply(text, [{ start, end: target.end, text: '' }]);
 }
 
+/**
+ * Rewire a part's pins (an ECO): pins maps pad numbers to net names, new nets included. Only the net line of each
+ * pad changes (every pad with that number); tracks and vias are left as they are, so DRC shows what no longer fits.
+ */
+export function setPins(text: string, ref: string, pins: Record<string, string>): string {
+  const fp = findFootprint(parse(text), ref);
+  const pads = children(fp, 'pad');
+  const splices: Splice[] = [];
+  for (const [num, net] of Object.entries(pins)) {
+    if (typeof net !== 'string' || !net.trim()) throw new EditError('bad_net', `pad ${num} of ${ref}: a net name is needed`);
+    const mine = pads.filter((p) => atomValue(p.items[1]!) === num);
+    if (!mine.length) throw new EditError('not_found', `${ref} has no pad ${num}`);
+    for (const p of mine) {
+      const n = child(p, 'net');
+      if (n) splices.push({ start: n.start, end: n.end, text: `(net ${quote(net)})` });
+      else {
+        const after = child(p, 'layers') ?? child(p, 'size') ?? child(p, 'at')!;
+        const indent = /\n(\s*)\($/.exec(text.slice(0, after.start + 1))?.[1] ?? '\t\t\t';
+        splices.push({ start: after.end, end: after.end, text: `\n${indent}(net ${quote(net)})` });
+      }
+    }
+  }
+  return apply(text, splices);
+}
+
 export function deleteTrack(text: string, uuid: string): string {
   const seg = children(parse(text), 'segment').find((s) => arg(s, 'uuid') === uuid);
   if (!seg) throw new EditError('not_found', `track not found: ${uuid}`);

@@ -7,7 +7,7 @@ import { migrateAnchor, type Activity, type ActionInput, type Anchor, type Autho
 import type { Jobs } from './jobs.js';
 import { ensureLibTable, footprintInfo, partOps, resolveParts, searchFootprints, type PartSpec } from './library.js';
 import { delta, deltaText, preview, type Delta } from './preview.js';
-import { layoutSettings, type LayoutJob, type LayoutJobs, type LayoutKind, type LayoutScope } from './layout.js';
+import { layoutSettings, netClass, type LayoutJob, type LayoutJobs, type LayoutKind, type LayoutScope } from './layout.js';
 import type { PublicSession, Sessions } from './sessions.js';
 import type { Snapshots } from './snapshot.js';
 
@@ -82,6 +82,34 @@ function zoneOp(a: Record<string, unknown>, env?: { board: Board; dir: string })
     ...(typeof a.priority === 'number' && a.priority > 0 ? { priority: a.priority } : {}) };
 }
 
+/** How far a point is from a pad's copper (0 inside), with the pad's rotation; rounded corners count as square. */
+function padGap(p: Board['footprints'][number]['pads'][number], x: number, y: number): number {
+  const a = (-p.rot_deg * Math.PI) / 180;
+  const dx = x - p.x_mm, dy = y - p.y_mm;
+  const lx = dx * Math.cos(a) - dy * Math.sin(a), ly = dx * Math.sin(a) + dy * Math.cos(a);
+  if (p.shape === 'circle') return Math.max(0, Math.hypot(lx, ly) - p.w_mm / 2);
+  return Math.hypot(Math.max(0, Math.abs(lx) - p.w_mm / 2), Math.max(0, Math.abs(ly) - p.h_mm / 2));
+}
+
+/** A new via from add_via's arguments: size and drill from the net's class unless given; never in or against an SMD pad. */
+function viaOp(a: Record<string, unknown>, env?: { board: Board; dir: string }): Op {
+  const net = String(a.net);
+  const cls = env ? netClass(layoutSettings(env.dir), net) : { name: 'Default' } as ReturnType<typeof netClass>;
+  const size = typeof a.size_mm === 'number' ? a.size_mm : cls.via_diameter ?? 0.6;
+  const drill = typeof a.drill_mm === 'number' ? a.drill_mm : cls.via_drill ?? 0.3;
+  if (!(drill < size)) throw new HttpError(400, `a via's drill (${drill} mm) must be smaller than its size (${size} mm)`);
+  const x = Number(a.x_mm), y = Number(a.y_mm);
+  for (const f of env?.board.footprints ?? []) {
+    for (const p of f.pads) {
+      if (p.drill_mm || !p.layers.some((l) => l.endsWith('.Cu'))) continue;
+      if (padGap(p, x, y) < size / 2 + 0.05 - 1e-9) {
+        throw new HttpError(400, `a via at (${x}, ${y}) would be in or against the SMD pad ${f.ref}.${p.number}: vias are tented, never filled; put it beside the pad`);
+      }
+    }
+  }
+  return { kind: 'add_via', x_mm: x, y_mm: y, size_mm: size, drill_mm: drill, net };
+}
+
 /** A design action and its arguments as engine ops (env: the board and project, for actions with defaults from them). */
 export function opsFor(action: string, args: Record<string, unknown>, env?: { board: Board; dir: string }): Op[] {
   const d = decl(action);
@@ -95,6 +123,9 @@ export function opsFor(action: string, args: Record<string, unknown>, env?: { bo
     case 'delete_track': return [{ kind: 'delete_track', uuid: String(rest.uuid) }];
     case 'set_lock': return [{ kind: 'set_lock', ref: String(rest.ref), locked: rest.locked === true }];
     case 'delete_via': return [{ kind: 'delete_via', uuid: String(rest.uuid) }];
+    case 'add_via': return [viaOp(rest, env)];
+    case 'set_pins': return [{ kind: 'set_pins', ref: String(rest.ref),
+      pins: Object.fromEntries(Object.entries((rest.pins ?? {}) as Record<string, unknown>).map(([k, v]) => [k, String(v)])) }];
     case 'add_zone': return [zoneOp(rest, env)];
     case 'fill_zones': return [{ kind: 'fill_zones' }];
   }
@@ -360,6 +391,8 @@ export function makeHandlers(deps: Deps): { handlers: Record<string, Handler>; n
     delete_track: async (a, ctx) => edit(ctx, opsFor('delete_track', a), String(a.summary)),
     set_lock: async (a, ctx) => edit(ctx, opsFor('set_lock', a), str(a.summary) ?? `${a.locked ? 'Lock' : 'Unlock'} ${String(a.ref)}`),
     delete_via: async (a, ctx) => edit(ctx, opsFor('delete_via', a), String(a.summary)),
+    add_via: async (a, ctx) => edit(ctx, opsFor('add_via', a, { board: board(), dir: deps.dir }), String(a.summary)),
+    set_pins: async (a, ctx) => edit(ctx, opsFor('set_pins', a), String(a.summary)),
     add_zone: async (a, ctx) => edit(ctx, opsFor('add_zone', a, { board: board(), dir: deps.dir }), String(a.summary)),
     fill_zones: async (a, ctx) => edit(ctx, opsFor('fill_zones', a), str(a.summary) ?? 'Refill the pours'),
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readBoard } from '../src/board.js';
-import { addVia, addZone, deleteVia, moveRefText, setMarks } from '../src/edit.js';
+import { addVia, addZone, deleteVia, moveRefText, setMarks, setPins } from '../src/edit.js';
 import { fixturePcb } from './fixture.js';
 
 const original = fixturePcb();
@@ -19,6 +19,21 @@ describe('layout edits', () => {
     expect(v).toMatchObject({ x_mm: 120, y_mm: 120, size_mm: 0.6, drill_mm: 0.3, layers: ['F.Cu', 'B.Cu'], net: '/VSYS' });
     expect(deleteVia(text, uuid)).toBe(original);
     expect(() => addVia(original, { x_mm: 1, y_mm: 1, size_mm: 0.6, drill_mm: 0.3, net: 'NOPE' })).toThrow(/unknown net/);
+  });
+
+  it('rewires a part\'s pins to other nets, new ones included, changing only those pads\' net lines', () => {
+    const u = board.footprints.find((f) => f.pads.length >= 2 && f.pads.every((p) => p.net))!;
+    const [a, b] = u.pads;
+    const text = setPins(original, u.ref, { [a!.number]: 'SENSE_K', [b!.number]: '/GND' });
+    const after = readBoard(text).footprints.find((f) => f.ref === u.ref)!;
+    expect(after.pads.filter((p) => p.number === a!.number).every((p) => p.net === 'SENSE_K')).toBe(true);
+    expect(after.pads.filter((p) => p.number === b!.number).every((p) => p.net === '/GND')).toBe(true);
+    expect(readBoard(text).nets).toContain('SENSE_K');
+    expect(text.split('\n').length).toBe(original.split('\n').length);
+    expect(setPins(text, u.ref, { [a!.number]: a!.net, [b!.number]: b!.net })).toBe(original);
+    expect(() => setPins(original, u.ref, { '999': 'X' })).toThrow(/no pad 999/);
+    expect(() => setPins(original, 'NOPE1', { '1': 'X' })).toThrow(/no footprint/);
+    expect(() => setPins(original, u.ref, { [a!.number]: '' })).toThrow(/net name/);
   });
 
   it('adds a copper pour as KiCad writes one, unfilled, touching nothing else in the file', () => {

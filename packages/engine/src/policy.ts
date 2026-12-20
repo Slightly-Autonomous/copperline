@@ -24,6 +24,7 @@ export function touchesLocked(op: Op, board: Board): boolean {
       return !!v && locked.some((f) => onPad(f, v.x_mm, v.y_mm));
     }
     case 'move_ref_text':
+    case 'set_pins':
       return locked.some((f) => f.ref === op.ref);
     case 'set_marks':
     case 'add_part':
@@ -35,8 +36,8 @@ export function touchesLocked(op: Op, board: Board): boolean {
 }
 
 /**
- * The auto-apply policy for milestone 1: the person's edits apply; the agent's part moves, lock changes and new
- * pours are always proposals; its track edits apply in Watch unless the person took over or they touch a locked part.
+ * The auto-apply policy for milestone 1: the person's edits apply; the agent's part moves, lock changes, new
+ * pours and rewired pins are always proposals; its track edits apply in Watch unless the person took over or they touch a locked part.
  */
 export function decide(author: Author, ops: Op[], mode: Mode, board: Board, opts: { autopilot?: boolean } = {}): 'apply' | 'propose' {
   if (author.kind !== 'agent') return 'apply';
@@ -44,7 +45,7 @@ export function decide(author: Author, ops: Op[], mode: Mode, board: Board, opts
   if (ops.some((op) => touchesLocked(op, board))) return 'propose';
   // Autopilot: the person let this agent apply everything it does (every change is still a commit they can undo).
   if (opts.autopilot) return 'apply';
-  if (ops.some((op) => op.kind === 'add_part' || op.kind === 'set_outline' || op.kind === 'add_zone')) return 'propose';
+  if (ops.some((op) => op.kind === 'add_part' || op.kind === 'set_outline' || op.kind === 'add_zone' || op.kind === 'set_pins')) return 'propose';
   if (ops.some((op) => op.kind === 'move_part' || op.kind === 'set_lock' || op.kind === 'move_ref_text' || op.kind === 'set_marks')) return 'propose';
   if (ops.some((op) => touchesLocked(op, board))) return 'propose';
   return 'apply';

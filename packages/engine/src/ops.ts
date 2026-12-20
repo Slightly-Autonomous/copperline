@@ -1,4 +1,4 @@
-import { addBulk, addParts, addZone, setFootprintSide, setOutline, addTrack, addVia, deleteTrack, deleteVia, moveFootprint, moveRefText, setFootprintLocked, setMarks } from '@copperline/kicad-format';
+import { addBulk, addParts, addZone, setFootprintSide, setOutline, addTrack, addVia, deleteTrack, deleteVia, moveFootprint, moveRefText, setFootprintLocked, setMarks, setPins } from '@copperline/kicad-format';
 import type { Op } from './types.js';
 
 /** Apply ops in order to board text. Throws EditError when an op no longer fits the board. */
@@ -36,6 +36,7 @@ function applyOne(text: string, op: Op): string {
       case 'set_outline': return setOutline(t, op.x0_mm, op.y0_mm, op.x1_mm, op.y1_mm);
       case 'add_zone': { const { kind: _k, ...z } = op; return addZone(t, z).text; }
       case 'fill_zones': return t; // the project fills pours when it applies the change (Project.zoneFiller)
+      case 'set_pins': return setPins(t, op.ref, op.pins);
     }
   }, text);
 }
@@ -54,5 +55,6 @@ export function describeOp(op: Op): string {
     case 'set_outline': return `Set the outline to ${(op.x1_mm - op.x0_mm).toFixed(1)} × ${(op.y1_mm - op.y0_mm).toFixed(1)} mm`;
     case 'add_zone': return `Add a ${op.net} pour on ${op.layers.join(' and ')}`;
     case 'fill_zones': return 'Refill the pours';
+    case 'set_pins': return `Rewire ${op.ref}: ${Object.entries(op.pins).map(([k, v]) => `${k} to ${v}`).join(', ')}`;
   }
 }
