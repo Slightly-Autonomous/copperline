@@ -1,8 +1,11 @@
 """Route open connections with a grid maze router (A*) on F.Cu and B.Cu, streaming each route as it lands.
 
 Ported from Talos `maze_route.py` (the repair pass after Freerouting) and widened to route whole nets:
-- The board is a grid (default 0.1 mm). A cell belongs to the one net whose copper is within clearance plus
-  half a track of it; a cell two nets reach, the board edge and track keep-outs are walls.
+- The board is a grid (default 0.1 mm), one per track width and clearance of the nets being routed. A cell
+  belongs to the one net whose copper is within clearance plus half a track of it, the clearance being the
+  larger of the two nets' classes' (KiCad's rule); a cell two nets reach, the board edge and keep-outs are walls.
+- A net is routed at its class's track width or not at all: what cannot be made at width stays open and is
+  reported (never necked down; KiCad's DRC does not check class widths, so nothing else would catch it).
 - Each open connection (a spanning tree over a net's islands, nearest pads first) is searched with A* in a
   window around it that grows when it fails: 8 directions, a cost for turning, a via to change layer where a
   via fits. Shortest connections go first; each new route is a wall for the nets after it.
@@ -26,7 +29,7 @@ from array import array
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from layoutlib import (as_list, wires, net_rule, box_dist, emit, inside_outline, open_pairs, outline_box, pad_box, pad_layers,
-                    pad_seg_gap, plane_nets, r4, read_input, seg_point_dist, seg_seg_dist, track_op)
+                    pad_seg_gap, pair_clearance, plane_nets, r4, read_input, seg_point_dist, seg_seg_dist, track_op)
 
 LAYERS = ("F.Cu", "B.Cu")
 DIRS = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))
@@ -47,7 +50,9 @@ class Grid:
         self.x0, self.y0 = x0, y0
         self.nx, self.ny = int((x1 - x0) / g) + 1, int((y1 - y0) / g) + 1
         self.half = s["track_mm"] / 2
-        self.reach = s["clearance_mm"] + self.half  # a track centre must stay this far from other copper
+        self.cl = s["clearance_mm"]  # the clearance of the nets this grid routes
+        self.reach = self.cl + self.half
+        self._net_cl: dict = {}
         self.nets = list(nets)
         self.net_id = {n: i + 1 for i, n in enumerate(nets)}
         self.own = {L: array("i", bytes(4 * self.nx * self.ny)) for L in LAYERS}
@@ -56,14 +61,14 @@ class Grid:
             for p in f["pads"]:
                 b = pad_box(p)
                 for L in pad_layers(p):
-                    self.claim_box(L, p["net"], b, self.reach)
+                    self.claim_box(L, p["net"], b, self.reach_for(p["net"]))
         for t in board["tracks"]:
             if t["uuid"] not in skip_tracks and t["layer"] in LAYERS:
-                self.claim_seg(t["layer"], t["net"], (t["x1_mm"], t["y1_mm"], t["x2_mm"], t["y2_mm"]), t["width_mm"] / 2 + self.reach)
+                self.claim_seg(t["layer"], t["net"], (t["x1_mm"], t["y1_mm"], t["x2_mm"], t["y2_mm"]), t["width_mm"] / 2 + self.reach_for(t["net"]))
         for v in board["vias"]:
             if v["uuid"] not in skip_vias:
                 for L in LAYERS:
-                    self.claim_disc(L, v["net"], v["x_mm"], v["y_mm"], v["size_mm"] / 2 + self.reach)
+                    self.claim_disc(L, v["net"], v["x_mm"], v["y_mm"], v["size_mm"] / 2 + self.reach_for(v["net"]))
         # Keep-outs: KiCad forbids any part of an item inside, so a track's centre keeps half its width away,
         # and a via's centre its radius (on every layer it passes through).
         self.no_via = set()
@@ -89,6 +94,12 @@ class Grid:
                             self.own[L][idx] = -1
             if not ko.get("vias", True):
                 self.no_via.update(self._poly_cells(z["outline"], self.s["via_mm"] / 2 + 0.01))
+
+    def reach_for(self, net) -> float:
+        """How far a track centre of this grid stays from copper of net: the pair's clearance plus half a track."""
+        if net not in self._net_cl:
+            self._net_cl[net] = net_rule(self.s, net)["clearance_mm"]
+        return max(self.cl, self._net_cl[net]) + self.half
 
     # ---- cells -------------------------------------------------------------------------------------
     def cell(self, x, y):
@@ -317,8 +328,14 @@ def path_items(grid: Grid, path, net, a, b):
 
 
 def violations(board, s) -> set[str]:
-    """Tracks closer than the clearance to another net's copper or to the board edge (a bucket grid keeps it fast)."""
-    cl = s["clearance_mm"] - 1e-6
+    """Tracks closer than the pair's clearance to another net's copper (a bucket grid keeps it fast)."""
+    cls: dict = {}
+
+    def clearance(a, b):
+        if (a, b) not in cls:
+            cls[(a, b)] = pair_clearance(s, a, b) - 1e-6
+        return cls[(a, b)]
+
     B = 2.0
     buckets: dict = {}
 
@@ -353,7 +370,7 @@ def violations(board, s) -> set[str]:
                 gap = seg_point_dist(*seg, o["x_mm"], o["y_mm"]) - o["size_mm"] / 2 - w
             else:
                 gap = seg_seg_dist(seg, (o["x1_mm"], o["y1_mm"], o["x2_mm"], o["y2_mm"])) - w - o["width_mm"] / 2
-            if gap < cl:
+            if gap < clearance(t["net"], o["net"]):
                 # Both tracks of a clash are ripped: which one is wrong cannot be told, and both get routed again.
                 # A pad or via stays.
                 bad.add(t["uuid"])
@@ -408,7 +425,6 @@ def main() -> int:
 
     t0 = time.time()
     rules = {n: net_rule(s, n) for n in nets}
-    s = {**s, "clearance_mm": max(r["clearance_mm"] for r in rules.values())}
     best = route_pass(board, s, all_nets, tracks, vias, pairs, rules, ops, score)
     hard: list = []
     last = best
@@ -425,9 +441,9 @@ def main() -> int:
         if (len(again["failed"]), again["score"]["length_mm"]) < (len(best["failed"]), best["score"]["length_mm"]):
             best = again
     sc = best["score"]
-    failed = [f"{p[2][0]}–{p[3][0]}" for p in best["failed"]]
+    failed = [f"{p[1]} {p[2][0]}–{p[3][0]} at {rules[p[1]]['track_mm']} mm" for p in best["failed"]]
     summary = (f"{what}: {sc['routed']} of {len(pairs)} connection(s) on {len({p[1] for p in pairs})} net(s), "
-               f"{sc['vias']} via(s), {sc['length_mm']:.0f} mm" + (f"; {len(failed)} could not be routed" if failed else ""))
+               f"{sc['vias']} via(s), {sc['length_mm']:.0f} mm" + (f"; {len(failed)} could not be routed at their class width" if failed else ""))
     sc["seconds"] = round(time.time() - t0, 1)
     final = ops + best["ops"]
     emit("result", ops=final if best["ops"] or rip_t or rip_v else [], summary=summary, score=sc, failed=failed[:20])
@@ -437,38 +453,28 @@ def main() -> int:
 def route_pass(board, s, all_nets, tracks, vias, pairs, rules, base_ops, score0):
     """Route the pairs in order. Streams each route; returns its ops, the pairs it could not make and its score."""
     score = {**score0, "routed": 0, "failed": 0, "vias": 0, "length_mm": 0.0, "open": len(pairs)}
-    # One grid per track width: a cell is free for a track centre of that width. New copper goes into all of them.
+    # One grid per track width and clearance: a cell is free for a track centre of that width on a net of that
+    # clearance. New copper goes into all of them. A net is routed at its class width or left open, never narrower.
     grids: dict = {}
-    for w in sorted({r["track_mm"] for r in rules.values()}):
-        grids[w] = Grid({**board, "tracks": tracks, "vias": vias}, {**s, "track_mm": w}, all_nets, set(), set())
+    for w, c in sorted({(r["track_mm"], r["clearance_mm"]) for r in rules.values()}):
+        grids[(w, c)] = Grid({**board, "tracks": tracks, "vias": vias}, {**s, "track_mm": w, "clearance_mm": c}, all_nets, set(), set())
     ops: list = []
     failed = []
     last_emit = 0.0
     pending: list = []
-    # Connections the class width cannot make get a second try at the project's minimum width (a neck-down).
-    narrow = s.get("min_track_mm")
-    queue = [(p, None) for p in pairs]
-    k = -1
 
     def claim(gr, o):
         if o["kind"] == "add_track":
-            gr.claim_seg(o["layer"], o["net"], (o["x1_mm"], o["y1_mm"], o["x2_mm"], o["y2_mm"]), o["width_mm"] / 2 + gr.reach)
+            gr.claim_seg(o["layer"], o["net"], (o["x1_mm"], o["y1_mm"], o["x2_mm"], o["y2_mm"]), o["width_mm"] / 2 + gr.reach_for(o["net"]))
         elif o["kind"] == "add_via":
             for L in LAYERS:
-                gr.claim_disc(L, o["net"], o["x_mm"], o["y_mm"], o["size_mm"] / 2 + gr.reach)
+                gr.claim_disc(L, o["net"], o["x_mm"], o["y_mm"], o["size_mm"] / 2 + gr.reach_for(o["net"]))
             gr.add_hole(o["x_mm"], o["y_mm"], o["drill_mm"], o["net"])
 
-    while queue:
-        pair, width = queue.pop(0)
+    for k, pair in enumerate(pairs):
         d, net, (ka, a), (kb, b) = pair
-        k += 1
-        rule = rules[net] if width is None else {**rules[net], "track_mm": width}
-        if rule["track_mm"] not in grids:
-            emit("frame", ops=[], progress=round(min(k, len(pairs)) / len(pairs), 3), score=score, note=f"Trying {len(queue) + 1} more at {width} mm")
-            grids[rule["track_mm"]] = g2 = Grid({**board, "tracks": tracks, "vias": vias}, {**s, "track_mm": width}, all_nets, set(), set())
-            for o in ops:  # everything routed so far is copper for the new grid too
-                claim(g2, o)
-        grid = grids[rule["track_mm"]]
+        rule = rules[net]
+        grid = grids[(rule["track_mm"], rule["clearance_mm"])]
         grid.s = {**grid.s, "via_mm": rule["via_mm"], "drill_mm": rule["drill_mm"]}
         nid = grid.net_id[net]
         A, Bp = (a["x_mm"], a["y_mm"], pad_layers(a)), (b["x_mm"], b["y_mm"], pad_layers(b))
@@ -478,9 +484,6 @@ def route_pass(board, s, all_nets, tracks, vias, pairs, rules, base_ops, score0)
             if path:
                 break
         if not path:
-            if width is None and narrow and narrow < rule["track_mm"]:
-                queue.append((pair, narrow))
-                continue
             failed.append(pair)
             score["failed"] += 1
             score["open"] = len(pairs) - score["routed"] - score["failed"]
@@ -497,7 +500,7 @@ def route_pass(board, s, all_nets, tracks, vias, pairs, rules, base_ops, score0)
         score["vias"] += len(vs)
         score["open"] = len(pairs) - score["routed"] - score["failed"]
         now = time.time()
-        if now - last_emit > 0.05 or not queue:
+        if now - last_emit > 0.05 or k == len(pairs) - 1:
             emit("frame", ops=pending, progress=round(min(k + 1, len(pairs)) / len(pairs), 3), score=score, note=f"{net}: {ka} to {kb}")
             pending, last_emit = [], now
     if pending:

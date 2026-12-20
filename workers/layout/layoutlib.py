@@ -301,11 +301,17 @@ def as_list(v: Iterable | None) -> list:
     return list(v) if v else []
 
 
-def net_rule(s: dict, net: str) -> dict:
+def net_rule(s: dict, net) -> dict:
     """Track width, via and clearance for a net from the project's net classes (settings.netclasses and
-    settings.patterns, read from the .kicad_pro), falling back to the job's defaults."""
+    settings.patterns, read from the .kicad_pro), falling back to the job's defaults. Copper with no net is in
+    the Default class, as KiCad has it."""
     classes = s.get("netclasses") or {}
-    name = next((p["netclass"] for p in s.get("patterns") or [] if fnmatch.fnmatchcase(net, p["pattern"])), "Default")
+    name = next((p["netclass"] for p in s.get("patterns") or [] if net and fnmatch.fnmatchcase(net, p["pattern"])), "Default")
     c = classes.get(name) or classes.get("Default") or {}
     return {"track_mm": c.get("track_width") or s["track_mm"], "via_mm": c.get("via_diameter") or s["via_mm"],
-            "drill_mm": c.get("via_drill") or s["drill_mm"], "clearance_mm": max([s["clearance_mm"]] + [k.get("clearance") or 0 for k in classes.values()])}
+            "drill_mm": c.get("via_drill") or s["drill_mm"], "clearance_mm": c.get("clearance") or s["clearance_mm"]}
+
+
+def pair_clearance(s: dict, a, b) -> float:
+    """The clearance KiCad's DRC asks between copper of nets a and b: the larger of their two classes'."""
+    return max(net_rule(s, a)["clearance_mm"], net_rule(s, b)["clearance_mm"])

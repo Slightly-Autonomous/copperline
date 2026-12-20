@@ -203,6 +203,57 @@ class Route(unittest.TestCase):
         g = Grid(two_resistors([peg]), {**S, "hole_to_hole_mm": 0.5}, ["A", "B"], set(), set())
         self.assertFalse(g.via_fits(*g.cell(11.1, 5.0), g.net_id["A"]))
 
+    # Net classes as KiCad reads them: the clearance between two items is the larger of their two classes'.
+    CLASSES = {**S, "min_track_mm": 0.15,
+               "netclasses": {"Default": {"name": "Default", "clearance": 0.2, "track_width": 0.25, "via_diameter": 0.6, "via_drill": 0.3},
+                              "Power": {"name": "Power", "clearance": 0.4, "track_width": 1.0, "via_diameter": 1.0, "via_drill": 0.5}},
+               "patterns": [{"netclass": "Power", "pattern": "PWR*"}]}
+
+    def gap_board(top_net, bottom_net, gap_mm, through_net="A"):
+        """Two pads on both layers across the board with a gap between them at y = 5; through_net's two pads either side."""
+        h = (10 - gap_mm) / 2
+        wall = part("W1", 10, 5, [pad(1, top_net, 10, h / 2, w=1.0, h=h, layers=("*.Cu",)),
+                                  pad(2, bottom_net, 10, 10 - h / 2, w=1.0, h=h, layers=("*.Cu",))], w=1.2, h=10)
+        ends = [part("R1", 2, 5, [pad(1, through_net, 2, 5)]), part("R2", 18, 5, [pad(1, through_net, 18, 5)])]
+        other = part("P1", 2, 8.5, [pad(1, "PWR_X", 2, 8.5)])  # a Power net elsewhere on the board
+        return board([*ends, wall, other])
+
+    def test_a_default_net_passes_a_gap_between_default_nets_at_its_own_clearance(self):
+        # 0.8 mm between two Default-class pads: a 0.25 mm track needs 0.25 + 2 x 0.2 = 0.65 mm. At the largest class
+        # clearance on the board (0.4 mm) it would need 1.05 mm and fail.
+        b = Route.gap_board("C", "D", 0.8)
+        _, res = run("route.py", {"board": b, "settings": Route.CLASSES, "scope": {"nets": ["A"]}})
+        self.assertEqual((res["score"]["routed"], res["score"]["failed"]), (1, 0), res["summary"])
+        self.assertEqual(violations(apply(b, res["ops"]), Route.CLASSES), set())
+
+    def test_next_to_a_power_net_the_power_clearance_holds(self):
+        # The same 0.8 mm gap with a Power pad on one side: 0.325 + 0.525 = 0.85 mm needed, so no way through.
+        _, res = run("route.py", {"board": Route.gap_board("C", "PWR_Y", 0.8), "settings": Route.CLASSES, "scope": {"nets": ["A"]}})
+        self.assertEqual(res["score"]["routed"], 0, res["summary"])
+        # 1.0 mm is enough: 0.2 mm on the Default side, 0.4 mm on the Power side.
+        b = Route.gap_board("C", "PWR_Y", 1.0)
+        _, res = run("route.py", {"board": b, "settings": Route.CLASSES, "scope": {"nets": ["A"]}})
+        self.assertEqual(res["score"]["routed"], 1, res["summary"])
+        self.assertEqual(violations(apply(b, res["ops"]), Route.CLASSES), set())
+
+    def test_violations_judge_each_pair_at_its_own_clearance(self):
+        b = Route.gap_board("C", "PWR_Y", 1.0)
+        # A 0.25 mm track on net A 0.3 mm from the Default pad's edge and, separately, 0.3 mm from the Power pad's edge.
+        near_c = {"uuid": "c", "x1_mm": 9.5 - 0.425, "y1_mm": 1, "x2_mm": 9.5 - 0.425, "y2_mm": 3, "width_mm": 0.25, "layer": "F.Cu", "net": "A"}
+        near_p = {"uuid": "p", "x1_mm": 9.5 - 0.425, "y1_mm": 7, "x2_mm": 9.5 - 0.425, "y2_mm": 9, "width_mm": 0.25, "layer": "F.Cu", "net": "A"}
+        b["tracks"] = [near_c, near_p]
+        self.assertEqual(violations(b, Route.CLASSES), {"p"})
+
+    def test_a_net_is_never_routed_below_its_class_width(self):
+        # The power net's two pads either side of a gap a 0.25 mm track fits but a 1.0 mm one does not: it stays open
+        # and is reported, never necked down to the project's minimum width.
+        b = Route.gap_board("C", "D", 1.0, through_net="PWR_A")
+        _, res = run("route.py", {"board": b, "settings": Route.CLASSES, "scope": {"nets": ["PWR_A"]}})
+        widths = {o["width_mm"] for o in res["ops"] if o["kind"] == "add_track"}
+        self.assertTrue(all(w >= 1.0 for w in widths), widths)
+        self.assertEqual((res["score"]["routed"], res["score"]["failed"]), (0, 1), res["summary"])
+        self.assertTrue(any("PWR_A" in f and "1.0 mm" in f for f in res["failed"]), res["failed"])
+
     def test_same_input_same_result(self):
         b = two_resistors()
         self.assertEqual(run("route.py", {"board": b, "settings": S})[1]["ops"], run("route.py", {"board": b, "settings": S})[1]["ops"])

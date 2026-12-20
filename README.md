@@ -379,6 +379,9 @@ A false alarm gets fixed in watchingeye, with a self-test there.
   never traded for a worse one: when placement finds nothing better it moves nothing (on a board that is
   already laid out it usually finds nothing better; it cannot yet refine one). The job shows its step,
   the part it is legalising and the time left. Ground pours are not drawn.
+- The router keeps KiCad's clearance rule (between two nets, the larger of their two classes' clearances) and
+  routes each net at its class's track width or not at all: what will not fit at width stays open and is
+  listed in the job's result. It never necks a net down, since KiCad's DRC does not check class widths.
 - Turning a description into a circuit is the agent's (language model's) work. `scripts/agent-e2e.mjs`
   covers everything after that with a circuit written into the script.
 - EasyEDA models on the fixture (fetched 2026-12-09): U1, U9 and U10 fit by pad number within 0.03 mm;
