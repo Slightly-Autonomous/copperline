@@ -34,6 +34,8 @@ export interface Change {
   undoes?: string;
   /** That change took this one back. */
   undone_by?: string;
+  /** An agent accepted this proposal for the person, on their word (quoted as they said it). */
+  accepted_for?: { agent: string; person_said: string };
 }
 export type EngineEvent =
   | { type: 'change'; change: Change }

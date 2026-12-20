@@ -82,11 +82,19 @@ export class Project {
     }
   }
 
-  /** The person accepts a proposal. */
-  accept(id: string): Promise<Change> {
+  /**
+   * The person accepts a proposal, or an agent accepts it for them on their word (`forPerson`). An agent's accept is
+   * refused while the person has taken over, and the commit records the agent and the person's words.
+   */
+  accept(id: string, forPerson?: { agent: string; person_said: string }): Promise<Change> {
     return this.queue.run(async () => {
-      const done = await this.acceptNow(id);
-      this.note({ kind: 'accepted', change: id, ...(done.thread ? { thread: done.thread } : {}) });
+      if (forPerson) {
+        if (!forPerson.person_said.trim()) throw new Error('quote what the person said when they told you to accept it');
+        if (this.mode() === 'takeover') throw new Error('the person has taken over, so only they can accept proposals now');
+      }
+      const done = await this.acceptNow(id, forPerson);
+      const text = forPerson ? `${forPerson.agent} accepted it for you: "${forPerson.person_said}"` : undefined;
+      this.note({ kind: 'accepted', change: id, ...(text ? { text } : {}), ...(done.thread ? { thread: done.thread } : {}) });
       return done;
     });
   }
@@ -142,12 +150,12 @@ export class Project {
     });
   }
 
-  private async acceptNow(id: string): Promise<Change> {
+  private async acceptNow(id: string, forPerson?: { agent: string; person_said: string }): Promise<Change> {
     await this.syncHead();
     const change = this.find(id);
     if (change.state === 'out_of_date') throw new Error('proposal is out of date');
     if (change.state !== 'proposed') throw new Error(`change ${id} is ${change.state}, not proposed`);
-    return this.applyChange(change, true);
+    return this.applyChange(forPerson ? { ...change, accepted_for: forPerson } : change, true);
   }
 
   private rejectNow(id: string, reason?: string): Change {
@@ -404,6 +412,9 @@ export class Project {
     writeHistory(this.dir, this.changes);
     const trailers = [`Copperline-Change: ${change.id}`];
     if (change.author.kind === 'agent') trailers.push(AGENT_TRAILER(change.author.name));
+    if (change.accepted_for) {
+      trailers.push(`Accepted-For-Person-By: ${change.accepted_for.agent}`, `Person-Said: ${change.accepted_for.person_said.replace(/\s+/g, ' ').trim()}`);
+    }
     try {
       // The footprint library table goes with the change that added parts from a new library (add_parts writes it).
       const libs = existsSync(join(this.dir, LIB_TABLE)) ? [LIB_TABLE] : [];

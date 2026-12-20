@@ -397,6 +397,8 @@ export function makeHandlers(deps: Deps): { handlers: Record<string, Handler>; n
     // history (the person's)
     get_history: async ({ limit }) => project.history().slice(0, num(limit) ?? LIMIT).map((c) => ({ address: `change:${c.id}`, ...c })),
     accept: async ({ id }) => project.accept(String(id)),
+    accept_for_person: async ({ id, person_said }, ctx) =>
+      project.accept(String(id), { agent: ctx.author.kind === 'agent' ? ctx.author.name : 'agent', person_said: String(person_said) }),
     reject: async ({ id, reason }) => project.reject(String(id), str(reason)),
     adopt_outside: async () => project.adoptOutside(),
     set_mode: async ({ mode }) => { project.setMode(mode === 'takeover' ? 'takeover' : 'watch'); return { mode: project.mode() }; },

@@ -39,6 +39,21 @@ describe('Project', () => {
     expect(git(dir, 'log', '-1', '--format=%an')).toBe('Test Person');
   });
 
+  it('lets an agent accept a proposal for the person on their quoted word, and records both in the commit', async () => {
+    const change = await project.submit(agent, [moveU6()], 'Give U6 more room');
+    await expect(project.accept(change.id, { agent: 'Claude Code', person_said: '  ' })).rejects.toThrow(/quote what the person said/);
+    project.setMode('takeover');
+    await expect(project.accept(change.id, { agent: 'Claude Code', person_said: 'Yes' })).rejects.toThrow(/taken over/);
+    expect(project.history().find((c) => c.id === change.id)?.state).toBe('proposed');
+    project.setMode('watch');
+    const accepted = await project.accept(change.id, { agent: 'Claude Code', person_said: 'Yes yes' });
+    expect(accepted.state).toBe('applied');
+    expect(accepted.accepted_for).toEqual({ agent: 'Claude Code', person_said: 'Yes yes' });
+    const body = git(dir, 'log', '-1', '--format=%B');
+    expect(body).toContain('Accepted-For-Person-By: Claude Code');
+    expect(body).toContain('Person-Said: Yes yes');
+  });
+
   it('applies agent track edits in watch mode and proposes them after Take over', async () => {
     const track = { kind: 'add_track', x1_mm: 120, y1_mm: 120, x2_mm: 121, y2_mm: 120, width_mm: 0.2, layer: 'F.Cu', net: '/GND' } as const;
     expect((await project.submit(agent, [track], 'Add a stub')).state).toBe('applied');
